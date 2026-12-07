@@ -1,0 +1,118 @@
+{
+  "Actions": [
+    {
+      "Tag": "None",
+      "Name": "MoveTo",
+      "Position": {
+        "X": 0.0,
+        "Y": -0.029942036,
+        "Z": 38.99996
+      },
+      "Arguments": [
+        ""
+      ],
+      "Conditions": [],
+      "Note": ""
+    },
+    {
+      "Tag": "None",
+      "Name": "MoveTo",
+      "Position": {
+        "X": 50.0,
+        "Y": -21.06,
+        "Z": 55.0
+      },
+      "Arguments": [
+        ""
+      ],
+      "Conditions": [],
+      "Note": ""
+    },
+    {
+      "Tag": "None",
+      "Name": "MoveTo",
+      "Position": {
+        "X": 40.0,
+        "Y": -41.989624,
+        "Z": 93.0
+      },
+      "Arguments": [
+        ""
+      ],
+      "Conditions": [],
+      "Note": ""
+    },
+    {
+      "Tag": "None",
+      "Name": "Rotation",
+      "Position": {
+        "X": 24.855566,
+        "Y": -41.9,
+        "Z": 110.603004
+      },
+      "Arguments": [
+        "OFF"
+      ],
+      "Conditions": [],
+      "Note": "Avoids pulling the boss early while running down the slope."
+    },
+    {
+      "Tag": "None",
+      "Name": "Rotation",
+      "Position": {
+        "X": 19.071024,
+        "Y": -66.06241,
+        "Z": 73.43916
+      },
+      "Arguments": [
+        "ON"
+      ],
+      "Conditions": [],
+      "Note": "Prevents getting stuck while pathing towards the boss."
+    },
+    {
+      "Tag": "None",
+      "Name": "Boss",
+      "Position": {
+        "X": 0.0,
+        "Y": -65.98484,
+        "Z": 80.0
+      },
+      "Arguments": [
+        ""
+      ],
+      "Conditions": [],
+      "Note": "ADS"
+    }
+  ],
+  "Meta": {
+    "CreatedAt": 106,
+    "Changelog": [
+      {
+        "Version": 161,
+        "Change": "Converted to new JSON Structure"
+      },
+      {
+        "Version": 163,
+        "Change": "Converted to newer JSON Structure"
+      },
+      {
+        "Version": 164,
+        "Change": "Converted to JSON Structure with Tags"
+      },
+      {
+        "Version": 189,
+        "Change": "Adjusted tags to string values"
+      },
+      {
+        "Version": 299,
+        "Change": "Added Boss step and name. Added Rotation steps to prevent getting stuck while pathing to the boss (and to prevent pulling early before getting to the Boss step). Removed excess MoveTo steps."
+      },
+      {
+        "Version": 304,
+        "Change": "Version update"
+      }
+    ],
+    "Notes": []
+  }
+}

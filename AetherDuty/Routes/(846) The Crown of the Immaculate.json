@@ -1,0 +1,28 @@
+{
+  "Actions": [
+    {
+      "Tag": "None",
+      "Name": "Boss",
+      "Position": {
+        "X": 100.082,
+        "Y": 0.0084740305,
+        "Z": 94.067
+      },
+      "Arguments": [
+        ""
+      ],
+      "Conditions": [],
+      "Note": "Innocence"
+    }
+  ],
+  "Meta": {
+    "CreatedAt": 245,
+    "Changelog": [
+      {
+        "Version": 304,
+        "Change": "Version update"
+      }
+    ],
+    "Notes": []
+  }
+}

@@ -1,0 +1,110 @@
+using System;
+using System.Collections.Generic;
+using Dalamud.Configuration;
+
+namespace AetherDuty;
+
+public enum EntryMode { DutySupport, Unsynced }
+public enum GoalCount { ObtainedThisSession, HeldInTotal }
+public enum PlayMode { OneDuty, Playlist, Leveling }
+public enum RepairMode { Off, Myself, Mender }
+public enum AtEnd { Nothing, LogOut, CloseGame }
+
+[Serializable]
+public sealed class PlaylistEntry
+{
+    public uint Duty { get; set; }
+    public EntryMode Entry { get; set; }
+    public int Runs { get; set; } = 1;
+}
+
+/// <summary>Stop once this many of an item are reached.</summary>
+[Serializable]
+public sealed class LootGoal
+{
+    public uint ItemId { get; set; }
+    public int Target { get; set; } = 1;
+    public bool Enabled { get; set; } = true;
+}
+
+[Serializable]
+public sealed class Configuration : IPluginConfiguration
+{
+    public int Version { get; set; } = 1;
+
+    // ---- run ----
+    public uint SelectedDuty { get; set; }
+    public EntryMode Entry { get; set; } = EntryMode.DutySupport;
+    /// <summary>0 = until a loot goal is met or you press Stop.</summary>
+    public int Runs { get; set; } = 1;
+    public bool LootCoffers { get; set; } = true;
+    public bool BossCoffersOnly { get; set; }
+    public PlayMode Mode { get; set; } = PlayMode.OneDuty;
+    public List<PlaylistEntry> Playlist { get; set; } = new();
+    public bool RepeatPlaylist { get; set; }
+    /// <summary>The small window shown while a run is going.</summary>
+    public bool Overlay { get; set; } = true;
+
+    // ---- before each run ----
+    public bool EquipBest { get; set; }
+    public bool SaveGearset { get; set; }
+    public RepairMode Repair { get; set; } = RepairMode.Off;
+    /// <summary>Repair once the most worn piece is below this percentage.</summary>
+    public int RepairBelow { get; set; } = 40;
+    public bool ExtractMateria { get; set; }
+    /// <summary>Food to keep up, with 1,000,000 added for high quality. 0 = none.</summary>
+    public uint Food { get; set; }
+    /// <summary>Eat again when fewer minutes than this are left.</summary>
+    public int FoodMinutes { get; set; } = 15;
+    public int WaitBetween { get; set; }
+    /// <summary>Chat commands, separated by semicolons.</summary>
+    public string CommandsAtStart { get; set; } = "";
+    public string CommandsBetween { get; set; } = "";
+    public string CommandsAtEnd { get; set; } = "";
+
+    // ---- other ways to stop ----
+    public bool StopAtLevel { get; set; }
+    public int StopLevel { get; set; } = 100;
+    public bool StopAtItemLevel { get; set; }
+    public int StopItemLevel { get; set; } = 700;
+    public bool StopWithoutRested { get; set; }
+    public int MinFreeSlots { get; set; } = 5;
+    public AtEnd AtEnd { get; set; } = AtEnd.Nothing;
+    public bool SoundAtEnd { get; set; } = true;
+
+    /// <summary>Route picked per duty, separately for tanks and other jobs. Normal pulls when there's no entry.</summary>
+    public Dictionary<string, string> Routes { get; set; } = new();
+    /// <summary>Empty = the routes that come with AetherDuty.</summary>
+    public string PathsFolder { get; set; } = "";
+
+    // ---- combat ----
+    /// <summary>Wrath Combo attacks instead of BossMod. BossMod moves you either way.</summary>
+    public bool UseWrath { get; set; }
+    /// <summary>How close to stand to the target, in yalms.</summary>
+    public float MeleeRange { get; set; } = 2.6f;
+    public float RangedRange { get; set; } = 10f;
+
+    // ---- loot ----
+    /// <summary>Items never desynthesized or turned in.</summary>
+    public HashSet<uint> KeptItems { get; set; } = new();
+    public List<LootGoal> Goals { get; set; } = new();
+    public GoalCount GoalCounting { get; set; } = GoalCount.ObtainedThisSession;
+    public bool NeedAllGoals { get; set; }
+
+    // ---- between runs (both destroy items, so both start off) ----
+    public bool Desynth { get; set; }
+    /// <summary>Only desynthesize what still raises your skill. Same rule as AetherTweaks' Desynthesis XP Highlight.</summary>
+    public bool DesynthOnlyForExp { get; set; }
+    /// <summary>An item gives experience while your skill is below its item level + this.</summary>
+    public int DesynthExpRange { get; set; } = 50;
+    public bool TurnIn { get; set; }
+    /// <summary>Only touch items on the loot table of the duty being run.</summary>
+    public bool OnlyThisDutysLoot { get; set; } = true;
+    /// <summary>Go and turn in once fewer than this many bag slots are free.</summary>
+    public int TurnInBelowSlots { get; set; } = 20;
+
+    /// <summary>Kept by hand, or the subject of a goal: an item you're collecting is always safe.</summary>
+    public bool IsKept(uint itemId) => KeptItems.Contains(itemId) || Goals.Exists(g => g.ItemId == itemId);
+
+    public void Save() => Services.PluginInterface.SavePluginConfig(this);
+}

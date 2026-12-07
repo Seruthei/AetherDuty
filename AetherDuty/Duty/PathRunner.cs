@@ -1,0 +1,537 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Numerics;
+using System.Threading;
+using System.Threading.Tasks;
+using AetherDuty.Game;
+using Dalamud.Game.ClientState.Conditions;
+using Dalamud.Game.ClientState.Objects.Enums;
+using Dalamud.Game.ClientState.Objects.Types;
+using ECommons.Automation;
+
+namespace AetherDuty.Duty;
+
+/// <summary>Walks one route through a duty until the game says the duty is complete.</summary>
+/// <param name="hold">Pauses the run with a reason, so you can sort it out and resume.</param>
+internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode mode, Func<bool> completed, Action<string> status, Action<string> hold)
+{
+    private const int NudgeMs = 8000;
+    private readonly HashSet<ulong> opened = [];
+    private readonly PathFile path = route.File;
+    private bool stopForCombat = true;
+    private readonly HashSet<int> beaten = [];
+    private int furthest, logged = -1;
+    private bool rebuilt;
+    private long repeatingSince = -1;
+
+    public int Deaths { get; private set; }
+    public int Index { get; private set; }
+
+    /// <param name="inside">You were already in the duty: start from where you are, not from the first step.</param>
+    public async Task Run(bool inside, CancellationToken ct)
+    {
+        Pause.StartsStepOver = true;
+        Services.Framework.Update += Steer;
+        try
+        {
+            if (inside) CarryOnAt(Locate(path.Steps, GameUi.Position, -1, Skip));
+            await Walkthrough(ct);
+        }
+        finally
+        {
+            Services.Framework.Update -= Steer;
+            Pause.StartsStepOver = false;
+        }
+    }
+
+    /// <summary>Sets the step, and switches combat and attacking the way the route would have them there.</summary>
+    private void CarryOnAt(int at)
+    {
+        Index = at;
+        logged = -1;
+        repeatingSince = -1;
+        stopForCombat = attacking = bossMod = true;
+        foreach (var s in path.Steps.Take(at).Where(s => !Skip(s)))
+            switch (s.Name)
+            {
+                case "Boss": stopForCombat = attacking = bossMod = true; break;
+                case "StopForCombat": stopForCombat = StopsForCombat(s); break;
+                case "Rotation": attacking = On(s); break;
+                case "BossMod": bossMod = On(s); break;
+            }
+        if (cfg.UseWrath) Ipc.Wrath(attacking);
+        RunLog.Add($"Carrying on from step {Index + 1} at {GameUi.Position}", LogKind.Detail);
+    }
+
+    private void AfterPause()
+    {
+        engaging = holding = false;
+        safeSpots.Reset();
+        // Still about where you paused: the same step again. Otherwise the part of the route you took yourself is skipped.
+        CarryOnAt(Vector3.Distance(GameUi.Position, Pause.Position) < 10 || GameUi.Dead ? Index : Locate(path.Steps, GameUi.Position, Index, Skip));
+    }
+
+    private async Task Walkthrough(CancellationToken ct)
+    {
+        if (cfg.UseWrath) Ipc.Wrath(true);
+        while (!completed())
+        {
+            ct.ThrowIfCancellationRequested();
+            try { await Step(ct); }
+            catch (Resumed) { AfterPause(); }
+        }
+        Ipc.StopMoving();
+    }
+
+    private async Task Step(CancellationToken ct)
+    {
+        if (!GameUi.InDuty && !GameUi.Loading) throw new RunStopped("Left the duty before it was finished");
+        if (GameUi.Dead) { await Recover(ct); return; }
+        if (Index < 0) Index = 0;
+        if (Index >= path.Steps.Count)
+        {
+            status("Route finished, waiting for the duty to complete");
+            if (!await Wait.For(() => completed() || GameUi.Dead, 120_000, ct)) { hold("the route ended but the duty isn't complete"); await Wait.Ticks(1, ct); }
+            return;
+        }
+
+        var step = path.Steps[Index];
+        if (Skip(step) || !PathRules.Holds(step)) { Index++; return; }
+        status($"Step {Index + 1}/{path.Steps.Count}: {step.Name}{(step.Note.Length > 0 ? $" ({step.Note})" : "")}");
+
+        if (logged != Index) RunLog.Add($"Step {Index + 1}/{path.Steps.Count} {step.Name} {string.Join(" ", step.Args)} from {GameUi.Position}", LogKind.Detail);
+        logged = Index;
+        furthest = Math.Max(furthest, Index);
+
+        int at = Index;
+        if (step.HasPosition && !await MoveTo(step, ct)) return;     // died or finished on the way
+        if (!beaten.Contains(Index) && !await Do(step, ct)) return;
+        if (PathRules.Again(step) && !completed())
+        {
+            if (repeatingSince < 0) repeatingSince = Pause.Now;
+            if (Pause.Now - repeatingSince > 300_000) hold($"step {Index + 1} ({step.Name}) keeps repeating");
+            beaten.Remove(Index);
+            await Wait.Ms(250, ct);
+            return;
+        }
+        repeatingSince = -1;
+        if (Index == at) Index++;                                     // jumps set Index themselves
+        await Wait.Ticks(1, ct);
+    }
+
+    private bool Skip(PathStep s)
+    {
+        if (PathRules.IsMarker(s)) return true;
+        bool unsynced = mode == EntryMode.Unsynced;
+        if (s.Tags.Contains("Unsynced") && !unsynced) return true;
+        if (s.Tags.Contains("Synced") && unsynced) return true;
+        if (s.Tags.Contains("W2W") && !route.WallToWall) return true;
+        return (s.Tags.Contains("Treasure") || s.Name == "TreasureCoffer") && !WaysideCoffers;
+    }
+
+    // ---------------- BossMod ----------------
+
+    private readonly SafeSpots safeSpots = new();
+    private bool attacking = true, bossMod = true, engaging, holding;
+    private long nextSteer;
+
+    /// <summary>
+    /// Keeps the right BossMod preset on. BossMod steers only in fights; while the route is walking it may attack but not
+    /// move, so the two never pull in different directions. Also puts the preset back after a death, when BossMod drops it.
+    /// </summary>
+    private void Steer(Dalamud.Plugin.Services.IFramework _)
+    {
+        if (Pause.On || Environment.TickCount64 < nextSteer || GameUi.Dead || GameUi.Loading) return;
+        nextSteer = Environment.TickCount64 + 200;
+        bool attack = attacking && !cfg.UseWrath;
+        string? want;
+        if (GameUi.InCombat && safeSpots.Now() is { } spot)
+        {
+            // Get there first, without starting casts on the way; then keep attacking from there.
+            holding = true;
+            bool there = Vector2.Distance(new(GameUi.Position.X, GameUi.Position.Z), new(spot.X, spot.Z)) <= 1;
+            if (there) Ipc.StopMoving();
+            else
+            {
+                GameUi.CancelCast();
+                if (!Ipc.Moving) Ipc.PathTo(spot);
+            }
+            want = there && attack ? Presets.Attack : null;
+        }
+        else
+        {
+            if (holding) { holding = false; Ipc.StopMoving(); }
+            bool move = ((GameUi.InCombat && stopForCombat) || engaging) && !Ipc.Moving;
+            want = !bossMod ? null : move ? (attack ? Presets.Full : Presets.Movement) : attack ? Presets.Attack : null;
+        }
+        var now = Ipc.ActivePreset();
+        if (want == null) { if (Presets.IsOurs(now)) Ipc.ClearPreset(); }
+        else if (now != want) Ipc.SetPreset(want);
+    }
+
+    private void Combat()
+    {
+        stopForCombat = attacking = bossMod = true;
+        if (cfg.UseWrath) Ipc.Wrath(true);
+    }
+
+    // ---------------- moving ----------------
+
+    /// <summary>False if the step should be looked at again (death, completion).</summary>
+    private async Task<bool> MoveTo(PathStep s, CancellationToken ct)
+    {
+        bool line = s.Name == "MoveTo" && s.Arg(0).Equals("false", StringComparison.OrdinalIgnoreCase);
+        float near = s.Name == "Interactable" ? 2f : s.Name is "Boss" or "KillInRange" ? 1.5f : 0.6f;
+        return await Walk(s.Position, near, line, stopAtBoss: s.Name == "Boss", ct);
+    }
+
+    private async Task<bool> Walk(Vector3 to, float near, bool line, bool stopAtBoss, CancellationToken ct)
+    {
+        var best = float.MaxValue;
+        var since = Pause.Now;
+        int nudges = 0;
+        while (true)
+        {
+            if (completed() || GameUi.Dead) { Ipc.StopMoving(); return false; }
+            float d = Vector3.Distance(GameUi.Position, to);
+            if (d <= near) { Ipc.StopMoving(); return true; }
+
+            if (GameUi.InCombat && stopForCombat)
+            {
+                // The fight has its own movement; carry on from wherever it ends.
+                Ipc.StopMoving();
+                if (stopAtBoss && d < 40) return true;
+                await Wait.For(() => !GameUi.InCombat || GameUi.Dead || completed(), 1000, ct);
+                since = Pause.Now;
+                best = float.MaxValue;
+                continue;
+            }
+            if (WaysideCoffers && !GameUi.InCombat && NearbyCoffer(6) is { } c) { await Open(c, ct); since = Pause.Now; continue; }
+
+            if (d < best - 0.5f) (best, since, nudges) = (d, Pause.Now, 0);
+            if (!GameUi.Ready) since = Pause.Now;
+            else if (Pause.Now - since > NudgeMs * (nudges + 1))
+            {
+                // Not getting closer: hop and find a new way, then have the map worked out again, then ask for help.
+                nudges++;
+                RunLog.Add($"Not getting closer on step {Index + 1}, {d:0} yalms left (try {nudges})", LogKind.Warning);
+                if (nudges == 3 && !rebuilt)
+                {
+                    rebuilt = true;
+                    Ipc.StopMoving();
+                    status("Stuck, so vnavmesh is working out the map again");
+                    Ipc.RebuildMap();
+                    await Wait.For(() => !Ipc.NavReady, 3000, ct);
+                    await Wait.For(() => Ipc.NavReady || GameUi.Dead || completed(), 600_000, ct);
+                    (since, nudges) = (Pause.Now, 0);
+                }
+                else if (nudges >= 5)
+                {
+                    hold($"stuck on step {Index + 1}, {d:0} yalms from where it should be");
+                    await Wait.Ticks(1, ct);                             // holds here, so nothing more is sent while you have the controls
+                }
+                else
+                {
+                    Ipc.StopMoving();
+                    if (line) Ipc.LineTo(to); else if (Ipc.NavReady) Ipc.PathTo(to);
+                    await Wait.Ms(300, ct);
+                    GameUi.UseGeneralAction(2);
+                }
+            }
+
+            if (GameUi.Ready && !Ipc.Moving)
+            {
+                if (line) Ipc.LineTo(to);
+                else if (Ipc.NavReady) Ipc.PathTo(to);
+                await Wait.Ticks(15, ct);
+            }
+            await Wait.Ticks(2, ct);
+        }
+    }
+
+    // ---------------- steps ----------------
+
+    private async Task<bool> Do(PathStep s, CancellationToken ct)
+    {
+        switch (s.Name.ToLowerInvariant())
+        {
+            case "wait":
+                if (stopForCombat) await OutOfCombat(ct);
+                await Wait.Ms(int.TryParse(s.Arg(0), out var ms) ? Math.Clamp(ms, 0, 120_000) : 500, ct);
+                if (stopForCombat) await OutOfCombat(ct);
+                break;
+            case "waitfor": await WaitFor(s.Arg(0).Split(';'), ct); break;
+            case "stopforcombat": stopForCombat = StopsForCombat(s); break;
+            case "rotation": attacking = On(s); if (cfg.UseWrath) Ipc.Wrath(attacking); break;
+            case "bossmod": bossMod = On(s); break;
+            case "modifyindex":
+                Index = PathRules.Jump(Index, s.Arg(0));
+                await Wait.Ms(100, ct);                                  // a loop of skipped steps must never hold up the game
+                return false;
+            case "conditionaction":
+                var (when, jump) = PathRules.ParseConditionAction(s)!.Value;
+                if (when()) { Index = PathRules.Jump(Index, jump); await Wait.Ms(200, ct); return false; }
+                break;
+            case "boss": return await Boss(s, ct);
+            case "treasurecoffer": if (NearbyCoffer(8) is { } c) await Open(c, ct); break;
+            case "interactable": return await Interact(PathRules.LeadingId(s.Arg(0)), ct);
+            case "killinrange": await KillInRange(s.Position, int.TryParse(s.Arg(0), out var r) ? r : 15, ct); break;
+            case "target": if (GameUi.Find(PathRules.LeadingId(s.Arg(0))) is { IsTargetable: true } t) Services.Targets.Target = t; break;
+            case "forceattack":
+                GameUi.UseGeneralAction(16);                              // target the nearest enemy
+                await Wait.For(() => Services.Targets.Target != null, 500, ct);
+                GameUi.UseGeneralAction(1);                               // auto-attack
+                await Wait.For(() => GameUi.InCombat, 10_000, ct);
+                break;
+            case "chatcommand":
+                // Some files change other plugins' settings; those aren't ours to touch.
+                var cmd = s.Arg(0);
+                if (cmd.StartsWith('/') && !cmd.StartsWith("/autoduty") && !cmd.StartsWith("/rotation") && !cmd.StartsWith("/bmr")) Chat.ExecuteCommand(cmd);
+                break;
+            case "selectjournalresult":
+                await Wait.For(() => GameUi.IsReady("JournalResult"), 15_000, ct);
+                await Wait.Ms(500, ct);
+                GameUi.CompleteJournal();
+                break;
+            case "dutyspecificcode": return await Coral(s.Arg(0), ct);
+            case "selectstring": await Wait.For(() => GameUi.SelectString(int.TryParse(s.Arg(0), out var i) ? i : 0), 5000, ct); break;
+            case "selectyesno": await Wait.For(() => GameUi.YesNo(!s.Arg(0).Equals("no", StringComparison.OrdinalIgnoreCase)), 5000, ct); break;
+            case "jump": await Forward(int.TryParse(s.Arg(0), out var run) ? run : 0, jump: true, ct); break;
+            case "automovefor": await Forward(int.TryParse(s.Arg(0), out var go) ? go : 0, jump: false, ct); break;
+        }
+        return true;
+    }
+
+    private bool WaysideCoffers => cfg.LootCoffers && !cfg.BossCoffersOnly;
+    private static bool StopsForCombat(PathStep s) => !s.Arg(0).Equals("false", StringComparison.OrdinalIgnoreCase);
+
+    // ---------------- Sastasha ----------------
+
+    // Which of the three memos is lying there says which coral opens the way. Numbered in the same order: blue, red, green.
+    private static readonly (uint Memo, uint Coral)[] Corals = [(2000212, 2000213), (2001548, 2000214), (2001549, 2000215)];
+    private uint coral;
+    private bool askedForCoral;
+
+    private async Task<bool> Coral(string part, CancellationToken ct)
+    {
+        uint Read() => Corals.FirstOrDefault(c => GameUi.Find(c.Memo) != null).Coral;
+        if (coral == 0) coral = Read();
+        if (part != "2") return true;
+        if (coral == 0 && askedForCoral) return true;
+        if (coral == 0) { askedForCoral = true; hold("couldn't tell which coral is the right one; touch it yourself"); await Wait.Ticks(1, ct); }
+        return await Interact(coral, ct);
+    }
+
+    private static bool On(PathStep s) => s.Arg(0).Equals("on", StringComparison.OrdinalIgnoreCase);
+
+    private Task<bool> OutOfCombat(CancellationToken ct) => Wait.For(() => !GameUi.InCombat || GameUi.Dead || completed(), 600_000, ct);
+
+    private async Task WaitFor(string[] a, CancellationToken ct)
+    {
+        switch (a[0].ToLowerInvariant())
+        {
+            case "combat": await Wait.For(() => GameUi.InCombat, 30_000, ct); break;
+            case "addon" when a.Length >= 2: await Wait.For(() => GameUi.IsReady(a[1]) || GameUi.Dead || completed(), 60_000, ct); break;
+            case var t when int.TryParse(t, out var ms): await Wait.Ms(Math.Clamp(ms, 0, 120_000), ct); break;
+            case var t when a.Length == 2 && PathFile.ParsePoint(t) is { } to:
+                float near = float.Parse(a[1], System.Globalization.CultureInfo.InvariantCulture);
+                await Wait.For(() => Vector3.Distance(GameUi.Position, to) <= near || GameUi.Dead || completed(), 60_000, ct);
+                break;
+            case "ooc": await Wait.For(() => GameUi.InCombat, 500, ct); await OutOfCombat(ct); break;
+            case "isready" or "ready":
+                await Wait.For(() => !GameUi.Ready, 500, ct);
+                await Wait.For(() => { GameUi.ClickTalk(); return GameUi.Ready || GameUi.Dead || completed(); }, 300_000, ct);
+                break;
+            case "isoccupied" or "isocupied": await Wait.For(() => GameUi.Occupied, 30_000, ct); break;
+            case "conditionflag" when a.Length >= 3 && Enum.TryParse<ConditionFlag>(a[1], out var f):
+                bool want = a[2].Equals("true", StringComparison.OrdinalIgnoreCase);
+                await Wait.For(() => Services.Condition[f] == want || GameUi.Dead, 60_000, ct);
+                break;
+        }
+    }
+
+    private async Task<bool> Boss(PathStep s, CancellationToken ct)
+    {
+        Combat();
+        engaging = true;
+        // Nothing to fight after a while: the boss is already dead (a retry after a death) or never pulled.
+        if (!await Wait.For(() => GameUi.InCombat || completed() || GameUi.Dead || Engage(s.Position, 35), 10_000, ct) && !GameUi.InCombat)
+            RunLog.Add($"No boss found at step {Index + 1}, carrying on");
+        await Wait.For(() => GameUi.InCombat || completed() || GameUi.Dead, 15_000, ct);
+        engaging = false;                                                // from here being in combat is enough
+        while (true)
+        {
+            await OutOfCombat(ct);
+            if (GameUi.Dead) return false;
+            await Wait.Ms(1500, ct);                                     // some bosses drop combat between phases
+            if (!GameUi.InCombat) break;
+        }
+        beaten.Add(Index);
+        if (cfg.LootCoffers)
+            for (int i = 0; i < 4 && await Wait.For(() => NearbyCoffer(40) != null, 2500, ct); i++)
+                await Open(NearbyCoffer(40)!, ct);
+        return true;
+    }
+
+    private static bool Engage(Vector3 at, float range)
+    {
+        var e = Enemies(at, range).FirstOrDefault();
+        if (e != null && Services.Targets.Target == null) Services.Targets.Target = e;
+        return false;                                                    // keeps waiting for the fight to start
+    }
+
+    private static IEnumerable<IGameObject> Enemies(Vector3 at, float range) => Services.ObjectTable
+        .Where(o => o is IBattleNpc { IsTargetable: true, IsDead: false } n && n.BattleNpcKind == BattleNpcSubKind.Combatant && Vector3.Distance(o.Position, at) <= range)
+        .OrderBy(o => Vector3.Distance(o.Position, GameUi.Position));
+
+    private async Task KillInRange(Vector3 at, float range, CancellationToken ct)
+    {
+        var end = Pause.Now + 300_000;
+        while (Pause.Now < end && !GameUi.Dead && !completed())
+        {
+            var e = Enemies(at, range).FirstOrDefault();
+            if (e == null) { if (!GameUi.InCombat) break; await Wait.Ms(250, ct); continue; }
+            if (Services.Targets.Target == null) Services.Targets.Target = e;
+            if (Vector3.Distance(e.Position, GameUi.Position) > 20 && !GameUi.InCombat) { if (!Ipc.Moving) Ipc.PathTo(e.Position); }
+            else Ipc.StopMoving();
+            await Wait.Ms(250, ct);
+        }
+        Ipc.StopMoving();
+    }
+
+    private async Task<bool> Interact(uint id, CancellationToken ct)
+    {
+        if (stopForCombat) await OutOfCombat(ct);
+        if (!await Wait.For(() => GameUi.Find(id) is { IsTargetable: true }, 5000, ct)) return true;   // already used
+        for (int tries = 0; tries < 12; tries++)
+        {
+            if (GameUi.Dead) return false;
+            if (GameUi.YesNo(true) || GameUi.ClickTalk()) { await Wait.Ms(500, ct); continue; }
+            var o = GameUi.Find(id);
+            if (o is not { IsTargetable: true } || GameUi.Loading) return true;
+            if (Vector3.Distance(o.Position, GameUi.Position) > 4.5f) { if (!Ipc.Moving) Ipc.PathTo(o.Position); await Wait.Ms(700, ct); continue; }
+            Ipc.StopMoving();
+            if (GameUi.Ready) GameUi.Interact(o);
+            await Wait.Ms(600, ct);
+            await Wait.For(() => !GameUi.Occupied || GameUi.IsReady("SelectYesno") || GameUi.IsReady("Talk"), 15_000, ct);
+            if (GameUi.IsReady("SelectString")) return true;             // the next step picks the entry
+        }
+        return true;
+    }
+
+    private static async Task Forward(int ms, bool jump, CancellationToken ct)
+    {
+        Chat.ExecuteCommand("/automove on");
+        try
+        {
+            await Wait.For(() => GameUi.Loading || GameUi.Dead, Math.Clamp(ms, 0, 60_000), ct);
+            if (jump) { GameUi.UseGeneralAction(2); await Wait.Ms(150, ct); }
+        }
+        finally { Chat.ExecuteCommand("/automove off"); }
+    }
+
+    // ---------------- coffers ----------------
+
+    private IGameObject? NearbyCoffer(float range) => Services.ObjectTable
+        .Where(o => o.ObjectKind == ObjectKind.Treasure && o.IsTargetable && !opened.Contains(o.GameObjectId) && Vector3.Distance(o.Position, GameUi.Position) <= range)
+        .MinBy(o => Vector3.Distance(o.Position, GameUi.Position));
+
+    private async Task Open(IGameObject coffer, CancellationToken ct)
+    {
+        opened.Add(coffer.GameObjectId);                                  // once is enough, even if it fails
+        var at = coffer.Position;
+        Ipc.PathTo(at);
+        await Wait.For(() => Vector3.Distance(GameUi.Position, at) <= 2.2f || GameUi.InCombat || GameUi.Dead, 12_000, ct);
+        Ipc.StopMoving();
+        if (GameUi.InCombat || GameUi.Dead || !coffer.IsValid()) return;
+        GameUi.Interact(coffer);
+        await Wait.Ms(900, ct);
+    }
+
+    // ---------------- deaths ----------------
+
+    private async Task Recover(CancellationToken ct)
+    {
+        Ipc.StopMoving();
+        if (++Deaths > 3) throw new RunStopped("Died more than three times in one run");
+        status($"You died ({Deaths}/3), waiting to get back up");
+        // Duty Support restarts the fight by itself; alone, the game asks whether to go back to the start.
+        if (!await Wait.For(() => !GameUi.Dead || completed(), 8000, ct))
+            await Wait.Must(() => !GameUi.Dead || completed() || (GameUi.YesNo(true) && false), 180_000, "Died and wasn't revived", ct);
+        await Wait.Must(() => GameUi.Ready || completed(), 60_000, "Couldn't move after being revived", ct);
+        engaging = holding = false;
+        safeSpots.Reset();
+        if (completed()) return;
+        if (beaten.Count > 0) await TakeShortcut(ct);
+        CarryOnAt(ResumeAt(path.Steps, GameUi.Position, furthest, Skip));
+    }
+
+    private static HashSet<uint>? shortcuts;
+
+    /// <summary>The object near the entrance that takes you back to where the last boss was beaten.</summary>
+    public static HashSet<uint> Shortcuts() => shortcuts ??= Services.Data.GetExcelSheet<Lumina.Excel.Sheets.EObjName>(Dalamud.Game.ClientLanguage.English)
+        .Where(o => o.Singular.ExtractText().Equals("shortcut", StringComparison.OrdinalIgnoreCase)).Select(o => o.RowId).ToHashSet();
+
+    private async Task TakeShortcut(CancellationToken ct)
+    {
+        static IGameObject? Find() => Services.ObjectTable
+            .Where(o => o.IsTargetable && Shortcuts().Contains(o.BaseId) && Vector3.Distance(o.Position, GameUi.Position) < 60)
+            .MinBy(o => Vector3.Distance(o.Position, GameUi.Position));
+        if (!await Wait.For(() => Find() != null, 5000, ct)) { RunLog.Add("No shortcut here"); return; }
+        status("Taking the shortcut back");
+        var from = GameUi.Position;
+        var end = Pause.Now + 60_000;
+        while (Pause.Now < end && !GameUi.Dead && !completed())
+        {
+            if (GameUi.Loading || Vector3.Distance(GameUi.Position, from) > 80)
+            {
+                await Wait.Must(() => GameUi.Ready || completed(), 60_000, "Couldn't move after taking the shortcut", ct);
+                await Wait.Ms(1000, ct);
+                return;
+            }
+            if (GameUi.YesNo(true)) { await Wait.For(() => GameUi.Loading, 5000, ct); continue; }
+            if (GameUi.InCombat || Find() is not { } o) { await Wait.Ms(250, ct); continue; }
+            if (Vector3.Distance(o.Position, GameUi.Position) > 3.5f) { if (!Ipc.Moving) Ipc.PathTo(o.Position); await Wait.Ms(250, ct); continue; }
+            Ipc.StopMoving();
+            if (GameUi.Ready) GameUi.Interact(o);
+            await Wait.For(() => GameUi.Loading || GameUi.IsReady("SelectYesno"), 2000, ct);
+        }
+        Ipc.StopMoving();
+        RunLog.Add("The shortcut didn't work, walking instead");
+    }
+
+    /// <summary>
+    /// The step that belongs to where you're standing, looking along the whole route. Where it passes the same place more than
+    /// once, the one closest to the step you were on. Things to pick up or use on the way there are tried again, not skipped.
+    /// </summary>
+    public static int Locate(List<PathStep> steps, Vector3 me, int from, Func<PathStep, bool> skip)
+    {
+        var known = Enumerable.Range(0, steps.Count).Where(i => steps[i].HasPosition && !skip(steps[i])).ToList();
+        if (known.Count == 0) return Math.Max(0, from);
+        float Far(int i) => Vector3.Distance(steps[i].Position, me);
+        float near = known.Min(Far);
+        int at = known.Where(i => Far(i) <= near + 5).MinBy(i => Math.Abs(i - from));
+        while (at - 1 > from && at > 0 && steps[at - 1] is { HasPosition: false, Name: not ("ModifyIndex" or "ConditionAction" or "Wait") }) at--;
+        return at;
+    }
+
+    /// <summary>
+    /// The step to carry on from after being sent back: the furthest one already reached that's about as close as the closest one.
+    /// Steps that run straight ahead depend on which way you come from, so those start from the place before them.
+    /// </summary>
+    public static int ResumeAt(List<PathStep> steps, Vector3 me, int furthest, Func<PathStep, bool> skip)
+    {
+        var known = Enumerable.Range(0, Math.Min(furthest + 1, steps.Count)).Where(i => steps[i].HasPosition && !skip(steps[i])).ToList();
+        if (known.Count == 0) return 0;
+        float Far(int i) => Vector3.Distance(steps[i].Position, me);
+        float near = known.Min(Far);
+        int at = known.Last(i => Far(i) <= near + 25 && (Far(i) == near || Math.Abs(steps[i].Position.Y - me.Y) < 5));
+        if (steps[at].Name is "AutoMoveFor" or "Jump")
+        {
+            int before = known.FindLastIndex(i => i < at);
+            if (before >= 0 && Vector3.Distance(steps[known[before]].Position, steps[at].Position) < 60) at = known[before];
+        }
+        return at;
+    }
+}

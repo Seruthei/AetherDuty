@@ -1,0 +1,743 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Numerics;
+using AetherDuty.Duty;
+using AetherDuty.Game;
+using AetherDuty.Loot;
+using Dalamud.Bindings.ImGui;
+using Dalamud.Interface;
+using Dalamud.Interface.Textures;
+using Dalamud.Interface.Utility.Raii;
+
+namespace AetherDuty.Windows;
+
+public sealed class MainWindow : AppWindow
+{
+    private enum Page { Run, Duties, Loot, Goals, Cleanup, History, Log, Settings }
+
+    private static readonly string[] Expansions = ["A Realm Reborn", "Heavensward", "Stormblood", "Shadowbringers", "Endwalker", "Dawntrail"];
+
+    private readonly Configuration cfg;
+    private readonly Catalog catalog;
+    private readonly LootTables loot;
+    private readonly Session session;
+    private Page page = Page.Run;
+    private string dutySearch = "", lootSearch = "";
+    private readonly SettingsForm form = new();
+    private bool onlyMine = true;
+    private List<string> problems = [];
+    private long nextCheck;
+
+    public MainWindow(Configuration cfg, Catalog catalog, LootTables loot, Session session)
+        : base("AetherDuty", "AetherDutyMain", new Vector2(980, 680), new Vector2(760, 440)) =>
+        (this.cfg, this.catalog, this.loot, this.session) = (cfg, catalog, loot, session);
+
+    // ================================================================== frame
+
+    protected override object PageKey => page;
+    protected override float? Progress => session.Running ? session.RouteProgress : null;
+
+    protected override void Tick()
+    {
+        if (Environment.TickCount64 <= nextCheck) return;
+        nextCheck = Environment.TickCount64 + 1000;
+        catalog.CheckCharacter();
+        problems = session.Problems();
+    }
+
+    protected override (string Text, Vector4 Color) Status
+    {
+        get
+        {
+            if (session.Running) return Overlay.Line(session);
+            if (session.Failed) return (session.Status, Theme.Red);
+            // Before the first run, say what's still needed rather than "Ready".
+            return problems.Count > 0 ? ("To start: " + problems[0], Theme.Amber) : (session.Status, Theme.TextMuted);
+        }
+    }
+
+    protected override void DrawActions()
+    {
+        if (!session.Running)
+        {
+            if (Widgets.Button("Start", ButtonKind.Primary, Theme.Px(110), enabled: problems.Count == 0, icon: FontAwesomeIcon.Play)) session.Start();
+            Widgets.Tip(string.Join("\n", problems));
+            return;
+        }
+        Overlay.Buttons(session);
+    }
+
+    /// <summary>A violet crystal in a ring.</summary>
+    protected override void DrawLogo(ImDrawListPtr dl, Vector2 c, float r)
+    {
+        dl.AddCircleFilled(c, r, Theme.U32(Theme.AccentSoft), 40);
+        dl.AddCircle(c, r, Theme.U32(Theme.Accent), 40, Theme.Px(1.6f));
+        Vector2 top = c + new Vector2(0, -r * .68f), bottom = c + new Vector2(0, r * .68f), left = c + new Vector2(-r * .4f, -r * .1f), right = c + new Vector2(r * .4f, -r * .1f);
+        dl.AddTriangleFilled(top, left, bottom, Theme.U32(Theme.AccentHover));
+        dl.AddTriangleFilled(top, bottom, right, Theme.U32(Theme.GradientB));
+    }
+
+    protected override void DrawNav()
+    {
+        NavSection("Duty");
+        Entry(Page.Run, "Run", FontAwesomeIcon.Play);
+        Entry(Page.Duties, "Duties", FontAwesomeIcon.Dungeon, catalog.CanRun);
+        NavSection("Loot");
+        Entry(Page.Loot, "Loot table", FontAwesomeIcon.Gem);
+        Entry(Page.Goals, "Goals & stopping", FontAwesomeIcon.Bullseye, cfg.Goals.Count + cfg.KeptItems.Count(i => !cfg.Goals.Exists(g => g.ItemId == i)), Theme.Teal);
+        NavSection("Setup");
+        Entry(Page.Cleanup, "Between runs", FontAwesomeIcon.Recycle);
+        Entry(Page.Settings, "Settings", FontAwesomeIcon.Cog);
+        NavSection("Activity");
+        Entry(Page.History, "History", FontAwesomeIcon.ChartBar);
+        Entry(Page.Log, "Log", FontAwesomeIcon.List);
+    }
+
+    private void Entry(Page p, string label, FontAwesomeIcon icon, int count = -1, Vector4? badge = null)
+    {
+        if (Nav(label, icon, page == p, count, badge)) page = p;
+    }
+
+    protected override void DrawPage(float width)
+    {
+        switch (page)
+        {
+            case Page.Run: DrawRun(width); break;
+            case Page.Duties: DrawDuties(width); break;
+            case Page.Loot: DrawLoot(width); break;
+            case Page.Goals: DrawGoals(width); break;
+            case Page.Cleanup: DrawCleanup(width); break;
+            case Page.Settings: DrawSettings(width); break;
+            case Page.History: DrawHistory(width); break;
+            case Page.Log: DrawLog(width); break;
+        }
+    }
+
+    // ================================================================== run
+
+    private void DrawRun(float width)
+    {
+        using (ImRaii.Disabled(session.Running))
+        {
+            int mode = (int)cfg.Mode;
+            if (Widgets.Segmented("##mode", ref mode, ["One duty", "Playlist", "Leveling"], Math.Min(width, Theme.Px(420)))) Set(() => cfg.Mode = (PlayMode)mode);
+        }
+        Widgets.Space(2);
+        if (cfg.Mode == PlayMode.Playlist) { DrawPlaylist(width); return; }
+        if (cfg.Mode == PlayMode.Leveling) { DrawLeveling(width); return; }
+        if (catalog.Selected is not { } d)
+        {
+            if (!catalog.FolderFound)
+            {
+                if (Widgets.Empty(width, FontAwesomeIcon.FolderOpen, "No routes found", "AetherDuty needs route files to know the way through a duty. Enter the folder they're in under Settings, then press Reload.", "Open settings")) page = Page.Settings;
+            }
+            else if (Widgets.Empty(width, FontAwesomeIcon.Dungeon, "Pick a duty", "Choose what to run and it will show up here, ready to start.", "Browse duties")) page = Page.Duties;
+            return;
+        }
+
+        if (Banner(d, width, "Change", !session.Running)) page = Page.Duties;
+        Numbers(width, cfg.Runs > 0 ? $"{session.RunsDone} / {cfg.Runs}" : $"{session.RunsDone}");
+
+        using (ImRaii.Disabled(session.Running))
+        {
+            Widgets.BeginCard(width);
+            Widgets.CardTitle("How to run it");
+            int entry = cfg.Entry == EntryMode.DutySupport ? 0 : 1;
+            if (Widgets.Segmented("##entry", ref entry, ["Duty Support", "Unsynced, alone"], usable: i => i == 0 ? d.DutySupport : d.AllowsUnsynced))
+                Set(() => cfg.Entry = entry == 0 ? EntryMode.DutySupport : EntryMode.Unsynced);
+
+            bool endless = cfg.Runs == 0;
+            if (Widgets.ToggleRow("Keep going until a goal is met or I stop it", ref endless)) Set(() => cfg.Runs = endless ? 0 : 1);
+            if (!endless)
+            {
+                int runs = cfg.Runs;
+                if (Widgets.Number("##runs", ref runs, 1, 999)) Set(() => cfg.Runs = runs);
+                ImGui.SameLine();
+                ImGui.AlignTextToFramePadding();
+                ImGui.TextUnformatted(runs == 1 ? "run" : "runs");
+            }
+            else if (!cfg.Goals.Exists(g => g.Enabled) && !cfg.StopAtLevel && !cfg.StopAtItemLevel && !cfg.StopWithoutRested)
+                Widgets.Colored("No goal is set, so this only ends when you stop it or your bags are full.", Theme.Amber);
+
+            // Only what this duty has for your job; nothing to choose means nothing shown.
+            var options = Catalog.Options(d, Catalog.OnTank);
+            if (options.Count > 1 && catalog.RouteFor(d) is { } current)
+            {
+                ImGui.AlignTextToFramePadding();
+                ImGui.TextUnformatted("Route");
+                ImGui.SameLine();
+                int route = options.IndexOf(current);
+                if (Widgets.Select("##route", ref route, options.Select(o => o.Label + (o.File.Missing.Count > 0 ? "  (not supported yet)" : "")).ToList(), Math.Min(Theme.Px(420), Widgets.CardInnerWidth - Theme.Px(60))))
+                    Set(() => catalog.Choose(d, options[route]));
+                Widgets.Tip("Remembered for this duty, separately for tanks and other jobs.");
+            }
+            Coffers();
+            Widgets.EndCard();
+        }
+        GoalCard(width);
+    }
+
+    private void Coffers()
+    {
+        int coffers = !cfg.LootCoffers ? 2 : cfg.BossCoffersOnly ? 1 : 0;
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("Treasure coffers");
+        ImGui.SameLine();
+        if (Widgets.Segmented("##coffers", ref coffers, ["All", "Only from bosses", "None"], Math.Min(Theme.Px(400), Widgets.CardInnerWidth - Theme.Px(130))))
+            Set(() => (cfg.LootCoffers, cfg.BossCoffersOnly) = (coffers != 2, coffers == 1));
+    }
+
+    /// <summary>The duty's picture with its name on it. True when its button is clicked.</summary>
+    private static bool Banner(DutyInfo d, float width, string? button = null, bool enabled = true)
+    {
+        bool clicked = false;
+        var dl = ImGui.GetWindowDrawList();
+        var p = ImGui.GetCursorScreenPos();
+        var size = new Vector2(width, Theme.Px(120));
+        dl.AddRectFilled(p, p + size, Theme.U32(Theme.Card), Theme.Rounding);
+        if (d.Image != 0 && Services.Textures.GetFromGameIcon(new GameIconLookup(d.Image)).GetWrapOrDefault() is { } img)
+        {
+            // Crop to the banner's shape rather than squashing the picture.
+            float shown = Math.Min(1, img.Width / size.X * size.Y / img.Height);
+            dl.AddImageRounded(img.Handle, p, p + size, new Vector2(0, (1 - shown) / 2), new Vector2(1, (1 + shown) / 2), Theme.U32(new Vector4(1, 1, 1, 0.45f)), Theme.Rounding);
+        }
+        dl.AddRect(p, p + size, Theme.U32(Theme.Border), Theme.Rounding);
+        ImGui.SetCursorScreenPos(p + Theme.Px(18, 50));
+        Widgets.Heading(d.Name, 1.6f, Theme.Text);
+        ImGui.SetCursorScreenPos(p + Theme.Px(18, 88));
+        Widgets.Pill($"Level {d.Level}", Theme.Text);
+        if (d.DutySupport) { ImGui.SameLine(); Widgets.Pill("Duty Support", Theme.Teal); }
+        if (button != null)
+        {
+            ImGui.SetCursorScreenPos(p + new Vector2(width - Theme.Px(110), Theme.Px(14)));
+            clicked = Widgets.Button(button, ButtonKind.Secondary, Theme.Px(92), enabled: enabled);
+        }
+        ImGui.SetCursorScreenPos(p);
+        ImGui.Dummy(size + new Vector2(0, Theme.Px(4)));
+        return clicked;
+    }
+
+    private void Numbers(float width, string runs)
+    {
+        if (!session.Running && problems.Count > 0) Widgets.Callout(width, Theme.Amber, "Before you can start", string.Join("\n", problems));
+        else if (!session.Running && GameUi.InDuty) Widgets.Callout(width, Theme.Blue, "You're in a duty", "If it's the one picked here, Start carries on from where you're standing.");
+        float gap = Theme.Gap, tile = (width - gap * 3) / 4;
+        Widgets.StatTile("Runs done", runs, Theme.Text, tile);
+        ImGui.SameLine(0, gap);
+        Widgets.StatTile("Average run", session.RunTimes.Count == 0 ? "-" : TimeSpan.FromSeconds(session.RunTimes.Average(t => t.TotalSeconds)).ToString(@"m\:ss"), Theme.Blue, tile);
+        ImGui.SameLine(0, gap);
+        Widgets.StatTile("Desynthesized", $"{session.Desynthesized}", Theme.Accent, tile);
+        ImGui.SameLine(0, gap);
+        Widgets.StatTile("Turned in", $"{session.TurnedIn}", Theme.Good, tile);
+        Widgets.Space(2);
+    }
+
+    private void DrawPlaylist(float width)
+    {
+        if (cfg.Playlist.Count == 0)
+        {
+            if (Widgets.Empty(width, FontAwesomeIcon.ListOl, "The playlist is empty", "Click duties in the list to add them. They run from top to bottom, each as often as you like.", "Browse duties")) page = Page.Duties;
+            return;
+        }
+        Numbers(width, $"{session.RunsDone}");
+        Widgets.BeginCard(width);
+        Widgets.CardTitle("Playlist", icon: FontAwesomeIcon.ListOl);
+        using (ImRaii.Disabled(session.Running))
+        {
+            System.Action? change = null;
+            for (int i = 0; i < cfg.Playlist.Count; i++)
+            {
+                using var _ = ImRaii.PushId(i);
+                int at = i;
+                var e = cfg.Playlist[i];
+                var d = catalog.Find(e.Duty);
+                float h = ImGui.GetFrameHeight(), right = Widgets.CardInnerRight;
+                var p = ImGui.GetCursorScreenPos();
+                ImGui.SetCursorScreenPos(p + new Vector2(0, (h - ImGui.GetTextLineHeight()) / 2));
+                Widgets.Colored(Widgets.Fit(d == null ? "No route any more" : $"{d.Level}  {d.Name}", right - p.X - Theme.Px(410)), session.CurrentEntry == i ? Theme.Blue : d == null ? Theme.Red : Theme.Text);
+                ImGui.SetCursorScreenPos(new Vector2(right - Theme.Px(400), p.Y));
+                int entry = (int)e.Entry;
+                if (d != null && Widgets.Segmented("##entry", ref entry, ["Support", "Unsynced"], Theme.Px(170), k => k == 0 ? d.DutySupport : d.AllowsUnsynced)) change = () => e.Entry = (EntryMode)entry;
+                ImGui.SetCursorScreenPos(new Vector2(right - Theme.Px(222), p.Y));
+                int runs = e.Runs;
+                if (Widgets.Number("##runs", ref runs, 1, 999, width: Theme.Px(112))) change = () => e.Runs = runs;
+                Widgets.Tip("How many runs");
+                float step = Theme.Px(32), x = right - step * 3;
+                ImGui.SetCursorScreenPos(new Vector2(x, p.Y));
+                if (Widgets.IconButton("##up", FontAwesomeIcon.ArrowUp, "Move up") && at > 0) change = () => (cfg.Playlist[at - 1], cfg.Playlist[at]) = (cfg.Playlist[at], cfg.Playlist[at - 1]);
+                ImGui.SetCursorScreenPos(new Vector2(x + step, p.Y));
+                if (Widgets.IconButton("##down", FontAwesomeIcon.ArrowDown, "Move down") && at < cfg.Playlist.Count - 1) change = () => (cfg.Playlist[at + 1], cfg.Playlist[at]) = (cfg.Playlist[at], cfg.Playlist[at + 1]);
+                ImGui.SetCursorScreenPos(new Vector2(x + step * 2, p.Y));
+                if (Widgets.IconButton("##remove", FontAwesomeIcon.Times, "Remove")) change = () => cfg.Playlist.RemoveAt(at);
+                ImGui.SetCursorScreenPos(p);
+                ImGui.Dummy(new Vector2(1, h));
+            }
+            if (change != null) Set(change);
+            if (Widgets.Button("Add duties", icon: FontAwesomeIcon.Plus)) page = Page.Duties;
+            bool repeat = cfg.RepeatPlaylist;
+            if (Widgets.ToggleRow("Start over at the end, until a goal is met or I stop it", ref repeat)) Set(() => cfg.RepeatPlaylist = repeat);
+            Coffers();
+        }
+        Widgets.EndCard();
+        GoalCard(width);
+    }
+
+    private void DrawLeveling(float width)
+    {
+        var d = session.Running ? session.Current : catalog.ForLeveling();
+        if (d != null) Banner(d, width);
+        Numbers(width, $"{session.RunsDone}");
+        Widgets.BeginCard(width);
+        Widgets.CardTitle("Leveling", icon: FontAwesomeIcon.LevelUpAlt);
+        Widgets.Muted("Runs the highest dungeon your current job can do with Duty Support, and moves on to the next one as you level up. It looks again before every run.");
+        using (ImRaii.Disabled(session.Running))
+        {
+            bool stop = cfg.StopAtLevel;
+            if (Widgets.ToggleRow("Stop at a level", ref stop)) Set(() => cfg.StopAtLevel = stop);
+            if (stop)
+            {
+                int level = cfg.StopLevel;
+                if (Widgets.Number("##level", ref level, 2, 100)) Set(() => cfg.StopLevel = level);
+            }
+            bool equip = cfg.EquipBest;
+            if (Widgets.ToggleRow("Put on my best gear before each run", ref equip)) Set(() => cfg.EquipBest = equip);
+            Coffers();
+        }
+        Widgets.EndCard();
+        GoalCard(width);
+    }
+
+    private void GoalCard(float width)
+    {
+        if (cfg.Goals.Count > 0)
+        {
+            Widgets.BeginCard(width, Theme.Teal);
+            Widgets.CardTitle(cfg.NeedAllGoals ? "Stops when all of these are reached" : "Stops when any of these is reached");
+            foreach (var g in cfg.Goals.Where(g => g.Enabled)) GoalBar(g);
+            Widgets.EndCard();
+        }
+    }
+
+    private void GoalBar(LootGoal g)
+    {
+        int have = session.Goals.Progress(g);
+        Widgets.Colored(Inventory.Name(g.ItemId), Theme.Text);
+        ImGui.SameLine();
+        Widgets.Colored($"{have} / {g.Target}", have >= g.Target ? Theme.Good : Theme.TextMuted);
+        Widgets.ProgressBar((float)have / Math.Max(1, g.Target), Widgets.CardInnerWidth, 6, have >= g.Target ? Theme.Good : Theme.Teal);
+    }
+
+    private void Set(Action change)
+    {
+        change();
+        cfg.Save();
+        nextCheck = 0;
+    }
+
+    // ================================================================== duties
+
+    private void DrawDuties(float width)
+    {
+        var job = Services.PlayerState.IsLoaded ? Services.PlayerState.ClassJob.ValueNullable?.Abbreviation.ExtractText() : null;
+        Widgets.PageTitle("Duties", job == null ? "Log in to see what you can run."
+            : $"{catalog.CanRun} you can run now as level {Services.PlayerState.Level} {job}, item level {Inventory.EquippedItemLevel()}. Change job to see others.");
+        Widgets.Search("##dutysearch", ref dutySearch, "Search by name or level", Theme.Px(280));
+        ImGui.SameLine();
+        Widgets.ToggleRow("Only ones I can run now", ref onlyMine);
+        if (session.Running) Widgets.Colored("Stop the current run to change duty.", Theme.Amber);
+
+        if (cfg.Mode == PlayMode.Playlist) Widgets.Colored("Click a duty to add it to the playlist.", Theme.Teal);
+        var list = catalog.Duties.Where(d => (!onlyMine || catalog.FitOf(d).Ok) &&
+            (dutySearch.Length == 0 || d.Name.Contains(dutySearch, StringComparison.OrdinalIgnoreCase) || d.Level.ToString() == dutySearch.Trim())).ToList();
+        if (list.Count == 0)
+        {
+            if (!onlyMine) Widgets.Empty(width, FontAwesomeIcon.Search, "No duties found", "Try a shorter name, or a level.");
+            else if (Widgets.Empty(width, FontAwesomeIcon.Search, "No duties found", "There may be some you can't run yet. Show them all to see what each one needs.", "Show every duty")) onlyMine = false;
+        }
+        foreach (var group in list.GroupBy(d => d.Expansion).OrderByDescending(g => g.Key))
+        {
+            Widgets.SectionLabel(group.Key < Expansions.Length ? Expansions[group.Key] : "Newer");
+            foreach (var d in group.OrderByDescending(d => d.Level).ThenByDescending(d => d.ItemLevel)) DutyRow(d, width);
+        }
+    }
+
+    private void DutyRow(DutyInfo d, float width)
+    {
+        var dl = ImGui.GetWindowDrawList();
+        var p = ImGui.GetCursorScreenPos();
+        var size = new Vector2(width, ImGui.GetFrameHeight() + 8);
+        bool selected = d.Id == cfg.SelectedDuty;
+        var fit = catalog.FitOf(d);
+        if (ImGui.InvisibleButton($"##duty{d.Id}", size) && !session.Running)
+        {
+            if (cfg.Mode == PlayMode.Playlist)
+            {
+                Set(() => cfg.Playlist.Add(new PlaylistEntry { Duty = d.Id, Entry = fit.Mode ?? (d.DutySupport ? EntryMode.DutySupport : EntryMode.Unsynced) }));
+                Toasts.Show($"Added {d.Name} to the playlist", button: "Open", click: () => page = Page.Run);
+                return;
+            }
+            if (cfg.Mode == PlayMode.Leveling) cfg.Mode = PlayMode.OneDuty;
+            Set(() =>
+            {
+                cfg.SelectedDuty = d.Id;
+                if (fit.Mode is { } mode) cfg.Entry = mode;
+                else if (!d.DutySupport && d.AllowsUnsynced) cfg.Entry = EntryMode.Unsynced;
+                else if (d.DutySupport && !d.AllowsUnsynced) cfg.Entry = EntryMode.DutySupport;
+            });
+            page = Page.Run;
+        }
+        bool hover = ImGui.IsItemHovered();
+        if (hover)
+        {
+            ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+            if (!fit.Ok) Widgets.Tooltip(fit.Why);
+        }
+        dl.AddRectFilled(p, p + size, Theme.U32(selected ? Theme.AccentSoft : hover ? Theme.CardHover : Theme.Card), 6);
+        float y = p.Y + (size.Y - ImGui.GetTextLineHeight()) / 2;
+        dl.AddText(new Vector2(p.X + 12, y), Theme.U32(Theme.TextFaint), d.Level.ToString());
+        dl.AddText(new Vector2(p.X + 50, y), Theme.U32(fit.Ok ? Theme.Text : Theme.TextFaint), d.Name);
+        bool support = fit.Mode == EntryMode.DutySupport;
+        var tag = !fit.Ok ? fit.Short : support ? "Duty Support" : "Unsynced";
+        dl.AddText(new Vector2(p.X + width - 12 - ImGui.CalcTextSize(tag).X, y), Theme.U32(!fit.Ok ? Theme.Amber : support ? Theme.Teal : Theme.TextMuted), tag);
+    }
+
+    // ================================================================== loot
+
+    private static Vector4 RarityColor(byte r) => r switch { 2 => Theme.Good, 3 => Theme.Blue, 4 => Theme.Accent, 7 => new Vector4(0.95f, 0.55f, 0.75f, 1), _ => Theme.Text };
+
+    private static void Icon(uint icon, float size)
+    {
+        if (Services.Textures.GetFromGameIcon(new GameIconLookup(icon)).GetWrapOrDefault() is { } t) ImGui.Image(t.Handle, new Vector2(size));
+        else ImGui.Dummy(new Vector2(size));
+    }
+
+    private int lootEntry;
+
+    private void DrawLoot(float width)
+    {
+        var d = cfg.Mode == PlayMode.Leveling ? session.Current ?? catalog.ForLeveling() : catalog.Selected;
+        if (cfg.Mode == PlayMode.Playlist)
+        {
+            var listed = cfg.Playlist.Select(e => catalog.Find(e.Duty)).OfType<DutyInfo>().DistinctBy(x => x.Id).ToList();
+            lootEntry = Math.Clamp(lootEntry, 0, Math.Max(0, listed.Count - 1));
+            if (listed.Count > 1) Widgets.Select("##lootduty", ref lootEntry, listed.Select(x => x.Name).ToList(), Math.Min(width, Theme.Px(360)));
+            d = listed.ElementAtOrDefault(lootEntry);
+        }
+        if (d == null)
+        {
+            if (Widgets.Empty(width, FontAwesomeIcon.Gem, "Loot table", "Pick a duty first to see what it drops.", "Browse duties")) page = Page.Duties;
+            return;
+        }
+        Widgets.PageTitle(d.Name, "Keep an item so it's never desynthesized or turned in. Set \"Stop after\" to end the runs once you have that many; those items are always kept.");
+        var sources = loot.For(d.Id);
+        if (sources.Count == 0) { Widgets.Colored("There's no loot data for this duty yet.", Theme.Amber); return; }
+        Widgets.Search("##lootsearch", ref lootSearch, "Search this loot table", Theme.Px(280));
+
+        foreach (var s in sources)
+        {
+            var items = s.Items.Where(i => lootSearch.Length == 0 || i.Name.Contains(lootSearch, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (items.Count == 0) continue;
+            Widgets.BeginCard(width);
+            Widgets.Heading(s.Name, 1.1f, Theme.Text);
+            foreach (var i in items) LootRow(i, $"{s.Order}");
+            Widgets.EndCard();
+        }
+        Widgets.Faint("Drops and chances come from community data, so new duties may be missing items. A chance is only shown where one is known.");
+    }
+
+    private void LootRow(LootItem i, string scope)
+    {
+        using var id = ImRaii.PushId($"{scope}_{i.Id}");
+        float h = ImGui.GetFrameHeight();
+        var p = ImGui.GetCursorScreenPos();
+        float right = Widgets.CardInnerRight;
+        Icon(i.Icon, h);
+        ImGui.SetCursorScreenPos(p + new Vector2(h + 8, (h - ImGui.GetTextLineHeight()) / 2));
+        Widgets.Colored(Widgets.Fit(i.Name, right - p.X - h - 400), RarityColor(i.Rarity));
+        if (ImGui.IsItemHovered()) Widgets.Tooltip(i.Name + (i.CanDesynth ? "\nCan be desynthesized" + (Cleanup.Desynth.GivesExp(i.Id, cfg.DesynthExpRange) ? ", and gives you experience" : ", but gives you no experience") : "") + (Cleanup.Protection.CanTurnIn(i.Id) ? "\nRare enough for Expert Delivery if it's gear" : ""));
+
+        float ty = p.Y + (h - ImGui.GetTextLineHeight()) / 2;
+        ImGui.SetCursorScreenPos(new Vector2(right - 380, ty));
+        Widgets.Colored(i.Chance is > 0 ? $"{i.Chance:0.#}%" : "", Theme.TextMuted);
+        ImGui.SetCursorScreenPos(new Vector2(right - 322, ty));
+        Widgets.Colored($"iLv {i.ItemLevel}", Theme.TextFaint);
+
+        KeepAndGoal(i.Id, right, p.Y);
+        ImGui.SetCursorScreenPos(p);
+        ImGui.Dummy(new Vector2(1, h));
+    }
+
+    /// <summary>The "Keep" and "Stop after" controls, right-aligned on a row.</summary>
+    private void KeepAndGoal(uint item, float right, float y)
+    {
+        var goal = cfg.Goals.Find(g => g.ItemId == item);
+        bool kept = cfg.IsKept(item);
+        ImGui.SetCursorScreenPos(new Vector2(right - 250, y));
+        if (Widgets.Button(kept ? "Kept##keep" : "Keep##keep", kept ? ButtonKind.Good : ButtonKind.Secondary, 66) && goal == null)
+            Set(() => { if (!cfg.KeptItems.Remove(item)) cfg.KeptItems.Add(item); });
+        Widgets.Tip(goal != null ? "Kept because runs stop after this item. Remove that first to let it go."
+                  : kept ? "Never desynthesized or turned in. Click to undo." : "Never desynthesize this or turn it in.");
+
+        ImGui.SetCursorScreenPos(new Vector2(right - 176, y));
+        if (goal == null)
+        {
+            if (Widgets.Button("Stop after…##goal", ButtonKind.Secondary, 176)) Set(() => cfg.Goals.Add(new LootGoal { ItemId = item }));
+            Widgets.Tip("End the runs once you have this many.");
+            return;
+        }
+        int n = goal.Target;
+        if (Widgets.Number("##n", ref n, 1, 9999, width: 112)) Set(() => goal.Target = n);
+        Widgets.Tip("Runs stop after this many.");
+        ImGui.SetCursorScreenPos(new Vector2(right - 58, y));
+        // The item stays kept when its goal goes, so removing a goal can't get it destroyed.
+        if (Widgets.Button("Clear##goal", ButtonKind.Ghost, 58)) Set(() => { cfg.Goals.Remove(goal); cfg.KeptItems.Add(item); });
+        Widgets.Tip("Don't stop for this item. It stays on your keep list.");
+    }
+
+    // ================================================================== goals & kept
+
+    private void DrawGoals(float width)
+    {
+        Widgets.PageTitle("Goals & stopping", "When runs end, and the items that are safe from AetherDuty's desynthesis and turn-ins.");
+        form.Begin(width, null);
+        form.Section("Loot goals", FontAwesomeIcon.FlagCheckered, () =>
+        {
+            form.Choice("Stop when I have", cfg.NeedAllGoals ? 1 : 0, v => cfg.NeedAllGoals = v == 1, ["Any goal", "All goals"]);
+            form.Choice("What counts", cfg.GoalCounting == GoalCount.ObtainedThisSession ? 0 : 1, v => cfg.GoalCounting = v == 0 ? GoalCount.ObtainedThisSession : GoalCount.HeldInTotal,
+                        ["Picked up since Start", "Everything I hold"], "Goals are checked after each run, so you can end up with a few more than you asked for.");
+        });
+        form.Section("Other ways to stop", FontAwesomeIcon.StopCircle, () =>
+        {
+            form.Toggle("At a job level", cfg.StopAtLevel, v => cfg.StopAtLevel = v);
+            if (cfg.StopAtLevel) form.Number("Level", cfg.StopLevel, v => cfg.StopLevel = v, 2, 100, sub: true);
+            form.Toggle("At an average item level", cfg.StopAtItemLevel, v => cfg.StopAtItemLevel = v);
+            if (cfg.StopAtItemLevel) form.Number("Item level", cfg.StopItemLevel, v => cfg.StopItemLevel = v, 1, 999, step: 5, sub: true);
+            form.Toggle("When rested EXP runs out", cfg.StopWithoutRested, v => cfg.StopWithoutRested = v);
+            form.Number("When fewer bag slots than this are free", cfg.MinFreeSlots, v => cfg.MinFreeSlots = v, 1, 100);
+        }, "Checked between runs, never in the middle of one.", open: false);
+        form.Section("When it's done", FontAwesomeIcon.DoorOpen, () =>
+        {
+            form.Choice("Then", (int)cfg.AtEnd, v => cfg.AtEnd = (AtEnd)v, ["Nothing", "Log out", "Close the game"], "Only when the runs finish by themselves. Not when you stop them or something goes wrong.");
+            form.Toggle("Play a sound", cfg.SoundAtEnd, v => cfg.SoundAtEnd = v, "Also when a run pauses because it needs you.");
+        }, open: false);
+        if (form.End()) Set(() => { });
+
+        var ids = cfg.Goals.Select(g => g.ItemId).Concat(cfg.KeptItems).Distinct().ToList();
+        if (ids.Count == 0)
+        {
+            if (Widgets.Empty(width, FontAwesomeIcon.Bullseye, "Nothing here yet", "Open a duty's loot table and press Keep or Stop after.", "Open loot table")) page = Page.Loot;
+            return;
+        }
+        Widgets.BeginCard(width);
+        foreach (var item in ids)
+        {
+            using var _ = ImRaii.PushId((int)item);
+            float h = ImGui.GetFrameHeight(), right = Widgets.CardInnerRight;
+            var p = ImGui.GetCursorScreenPos();
+            var row = Services.Data.GetExcelSheet<Lumina.Excel.Sheets.Item>().GetRowOrDefault(item);
+            Icon(row?.Icon ?? 0u, h);
+            ImGui.SetCursorScreenPos(p + new Vector2(h + 8, (h - ImGui.GetTextLineHeight()) / 2));
+            Widgets.Colored(Widgets.Fit(Inventory.Name(item), right - p.X - h - 340), RarityColor(row?.Rarity ?? 1));
+            if (cfg.Goals.Find(g => g.ItemId == item) is { } goal)
+            {
+                int have = session.Goals.Progress(goal);
+                ImGui.SetCursorScreenPos(new Vector2(right - 320, p.Y + (h - ImGui.GetTextLineHeight()) / 2));
+                Widgets.Colored($"{have} / {goal.Target}", have >= goal.Target ? Theme.Good : Theme.Teal);
+            }
+            KeepAndGoal(item, right, p.Y);
+            ImGui.SetCursorScreenPos(p);
+            ImGui.Dummy(new Vector2(1, h));
+        }
+        Widgets.EndCard();
+    }
+
+    // ================================================================== between runs
+
+    private void DrawCleanup(float width)
+    {
+        Widgets.PageTitle("Between runs", "Getting ready for the next run, and what happens to the gear you pick up.");
+        form.Begin(width, null);
+        form.Section("Before each run", FontAwesomeIcon.Tools, () =>
+        {
+            form.Toggle("Put on my best gear", cfg.EquipBest, v => cfg.EquipBest = v, "Uses the game's recommended gear, before anything is desynthesized or turned in.");
+            if (cfg.EquipBest) form.Toggle("Save it to the gear set", cfg.SaveGearset, v => cfg.SaveGearset = v, "Replaces the gear set you're using with what you're wearing.", sub: true);
+            form.Choice("Repair gear", (int)cfg.Repair, v => cfg.Repair = (RepairMode)v, ["Off", "Myself", "At a mender"],
+                        cfg.Repair == RepairMode.Mender ? "Goes to the mender in your Grand Company's city with Lifestream." : "Doing it yourself needs dark matter and a high enough crafter.");
+            if (cfg.Repair != RepairMode.Off) form.Slider("When the most worn piece is below", cfg.RepairBelow, v => cfg.RepairBelow = v, 5, 99, format: "%d%%", sub: true);
+            form.Toggle("Extract materia", cfg.ExtractMateria, v => cfg.ExtractMateria = v, "From worn gear at 100% spiritbond.");
+            var meals = Meals();
+            form.Select("Food", Math.Max(0, meals.FindIndex(m => m.Id == cfg.Food)), v => cfg.Food = meals[v].Id, meals.Select(m => m.Name).ToList(), "Lists the meals in your bags.");
+            if (cfg.Food != 0) form.Number("Eat when fewer minutes than this are left", cfg.FoodMinutes, v => cfg.FoodMinutes = v, 1, 60, sub: true);
+        });
+        form.Section("Waiting and commands", FontAwesomeIcon.Terminal, () =>
+        {
+            form.Number("Seconds to wait between runs", cfg.WaitBetween, v => cfg.WaitBetween = v, 0, 3600, step: 5);
+            form.Text("Commands when starting", cfg.CommandsAtStart, v => cfg.CommandsAtStart = v, "Separate several with semicolons.", "/command; /another");
+            form.Text("Commands between runs", cfg.CommandsBetween, v => cfg.CommandsBetween = v);
+            form.Text("Commands when done", cfg.CommandsAtEnd, v => cfg.CommandsAtEnd = v);
+        }, open: false);
+        form.Section("Desynthesis", FontAwesomeIcon.Recycle, () =>
+        {
+            form.Toggle("Desynthesize gear after each run", cfg.Desynth, v => cfg.Desynth = v, "Destroys the gear for good. Needs desynthesis unlocked and the matching crafter at level 30 or higher.");
+            if (!cfg.Desynth) return;
+            form.Toggle("Only items that give experience", cfg.DesynthOnlyForExp, v => cfg.DesynthOnlyForExp = v, sub: true);
+            if (cfg.DesynthOnlyForExp)
+                form.Slider("XP range above item level", cfg.DesynthExpRange, v => cfg.DesynthExpRange = v, 0, 100,
+                            $"An item counts while that crafter's desynthesis skill is below its item level + {cfg.DesynthExpRange}.", sub: true);
+        });
+        form.Section("Grand Company", FontAwesomeIcon.Medal, () =>
+        {
+            form.Toggle("Turn gear in to my Grand Company", cfg.TurnIn, v => cfg.TurnIn = v, "Gives the gear away for good. Goes there with Lifestream when your bags fill up, and stops before seals would be wasted.");
+            if (cfg.TurnIn) form.Number("Go when this many bag slots are left", cfg.TurnInBelowSlots, v => cfg.TurnInBelowSlots = v, 6, 140, sub: true);
+            if (cfg.Desynth && cfg.TurnIn)
+                form.Note(cfg.DesynthOnlyForExp
+                    ? "With both on, items that give experience are desynthesized first, and the rest is turned in."
+                    : "With both on, whatever the Grand Company takes is turned in, and the rest is desynthesized.");
+        });
+        form.Section("What's safe", FontAwesomeIcon.ShieldAlt, () =>
+        {
+            form.Toggle("Only gear these runs dropped since Start", cfg.OnlyThisDutysLoot, v => cfg.OnlyThisDutysLoot = v,
+                        "Gear you already had, and anything that isn't on the loot table of a duty you ran, is left alone.");
+            if (!cfg.OnlyThisDutysLoot) form.Note("Off: any gear in your bags can go, including gear you had before, unless it's protected below.", Theme.Amber);
+            form.Button("Never touched", "See kept items", () => page = Page.Goals,
+                        "Items you keep or have a goal for, anything in a gear set, anything you have a copy of equipped or in your armoury chest, gear with materia, glamour or dye, and items protected in AutoRetainer.");
+        });
+        if (form.End()) Set(() => { });
+        Widgets.Faint("This covers AetherDuty only. AutoDuty and AutoRetainer don't know about your keep list.");
+    }
+
+    private List<(uint Id, string Name)> meals = [];
+    private long nextMeals;
+
+    /// <summary>The choices for food. What you picked stays in the list when you run out of it.</summary>
+    private List<(uint Id, string Name)> Meals()
+    {
+        if (Environment.TickCount64 < nextMeals && (cfg.Food == 0 || meals.Exists(m => m.Id == cfg.Food))) return meals;
+        nextMeals = Environment.TickCount64 + 3000;
+        meals = [(0, "None"), .. Cleanup.Upkeep.Meals().Select(m => (m.Id, $"{m.Name}, {m.Count} left"))];
+        if (cfg.Food != 0 && !meals.Exists(m => m.Id == cfg.Food)) meals.Add((cfg.Food, Cleanup.Upkeep.MealName(cfg.Food) + ", none left"));
+        return meals;
+    }
+
+    // ================================================================== activity
+
+    private void DrawHistory(float width)
+    {
+        Widgets.PageTitle("History", "Runs AetherDuty has done, on all your characters.");
+        var runs = session.History.Runs;
+        if (runs.Count == 0)
+        {
+            Widgets.Empty(width, FontAwesomeIcon.ChartBar, "No runs yet", "Once you've done some, you'll see how long they take and how often they go wrong.");
+            return;
+        }
+        static string Time(double seconds) => TimeSpan.FromSeconds(seconds) is var t && t.TotalHours >= 1 ? $"{(int)t.TotalHours}h {t.Minutes}m" : $"{t.Minutes}m {t.Seconds}s";
+        var done = runs.Where(r => r.Completed).ToList();
+        float gap = Theme.Gap, tile = (width - gap * 3) / 4;
+        Widgets.StatTile("Completed", $"{done.Count}", Theme.Good, tile);
+        ImGui.SameLine(0, gap);
+        Widgets.StatTile("Not completed", $"{runs.Count - done.Count}", runs.Count > done.Count ? Theme.Amber : Theme.Text, tile);
+        ImGui.SameLine(0, gap);
+        Widgets.StatTile("Deaths", $"{runs.Sum(r => r.Deaths)}", Theme.Text, tile);
+        ImGui.SameLine(0, gap);
+        Widgets.StatTile("Time in duties", Time(runs.Sum(r => r.Seconds)), Theme.Blue, tile);
+
+        Widgets.BeginCard(width);
+        Widgets.CardTitle("By duty");
+        foreach (var g in runs.GroupBy(r => r.Duty).OrderByDescending(g => g.Count()))
+        {
+            var ok = g.Where(r => r.Completed).ToList();
+            Row(DutyName(g.Key), $"{ok.Count} of {g.Count()} completed" + (ok.Count > 0 ? $", {Time(ok.Average(r => r.Seconds))} on average" : ""), Theme.TextMuted);
+        }
+        Widgets.EndCard();
+
+        Widgets.BeginCard(width);
+        Widgets.CardTitle("Latest");
+        foreach (var r in Enumerable.Reverse(runs).Take(30))
+            Row($"{r.Time:MMM d, HH:mm}   {DutyName(r.Duty)}", $"{r.Job} {r.Level}, {Time(r.Seconds)}" + (r.Deaths > 0 ? $", {r.Deaths} death{(r.Deaths == 1 ? "" : "s")}" : ""), r.Completed ? Theme.TextMuted : Theme.Amber, r.Result);
+        Widgets.EndCard();
+        if (Widgets.ConfirmButton("Clear history")) session.History.Clear();
+    }
+
+    private string DutyName(uint id) => catalog.Find(id)?.Name ?? $"Duty {id}";
+
+    private static void Row(string left, string right, Vector4 color, string tip = "")
+    {
+        var p = ImGui.GetCursorScreenPos();
+        float w = ImGui.CalcTextSize(right).X;
+        Widgets.Colored(Widgets.Fit(left, Widgets.CardInnerRight - p.X - w - Theme.Px(12)), Theme.Text);
+        ImGui.SetCursorScreenPos(new Vector2(Widgets.CardInnerRight - w, p.Y));
+        Widgets.Colored(right, color);
+        if (tip.Length > 0 && ImGui.IsItemHovered()) Widgets.Tooltip(tip);
+    }
+
+    private bool showSteps;
+
+    private void DrawLog(float width)
+    {
+        Widgets.PageTitle("Log", "What AetherDuty did since the plugin was loaded, newest first.");
+        Widgets.ToggleRow("Show every route step", ref showSteps);
+        ImGui.SameLine();
+        var lines = RunLog.Lines.Where(l => showSteps || l.Kind != LogKind.Detail).Reverse().Take(300).ToList();
+        if (Widgets.Button("Copy", icon: FontAwesomeIcon.Copy, small: true, enabled: lines.Count > 0))
+        {
+            ImGui.SetClipboardText(string.Join("\n", RunLog.Lines.Select(l => $"{l.Time:HH:mm:ss} {l.Text}")));
+            Toasts.Show("Log copied, with every step");
+        }
+        ImGui.SameLine();
+        if (Widgets.Button("Clear", ButtonKind.Ghost, small: true, enabled: lines.Count > 0)) RunLog.Clear();
+        if (lines.Count == 0) { Widgets.Empty(width, FontAwesomeIcon.List, "Nothing yet", "Start a run and you can follow it here."); return; }
+        Widgets.BeginCard(width);
+        foreach (var l in lines)
+        {
+            Widgets.Colored(l.Time.ToString("HH:mm:ss"), Theme.TextFaint);
+            ImGui.SameLine();
+            Widgets.Colored(l.Text, l.Kind switch { LogKind.Error => Theme.Red, LogKind.Warning => Theme.Amber, LogKind.Detail => Theme.TextFaint, _ => Theme.Text }, wrap: true);
+        }
+        Widgets.EndCard();
+    }
+
+    // ================================================================== settings
+
+    private void DrawSettings(float width)
+    {
+        Widgets.PageTitle("Settings");
+        form.Begin(width, null);
+        form.Section("Combat", FontAwesomeIcon.FistRaised, () =>
+        {
+            form.Choice("Who attacks", cfg.UseWrath ? 1 : 0, v => cfg.UseWrath = v == 1, ["BossMod", "Wrath Combo"],
+                        "BossMod always moves your character and dodges, using AetherDuty's own presets.", i => !session.Running && (i == 0 || Ipc.WrathInstalled));
+            form.Slider("Distance to target: tanks and melee", cfg.MeleeRange, v => cfg.MeleeRange = v, 1f, 10f, format: "%.1f yalms");
+            form.Slider("Distance to target: healers, ranged and casters", cfg.RangedRange, v => cfg.RangedRange = v, 1f, 25f, format: "%.1f yalms");
+        }, "Changes apply from the next Start.");
+        form.Section("Window", FontAwesomeIcon.WindowRestore, () =>
+            form.Toggle("Small window during runs", cfg.Overlay, v => cfg.Overlay = v, "Shows progress with Pause and Stop while this window is closed."));
+        form.Section("Routes", FontAwesomeIcon.Route, () =>
+        {
+            form.Text("Folder", cfg.PathsFolder, v => cfg.PathsFolder = v.Trim(), System.IO.Directory.Exists(PathFile.DefaultFolder) ? "Leave it empty to use the routes that come with AetherDuty." : "Where your route files are, in AutoDuty's format. Press Reload after changing it.", PathFile.DefaultFolder);
+            if (!catalog.FolderFound) form.Note("That folder doesn't exist.", Theme.Red);
+            form.Button("Load the routes again", "Reload", () => { catalog.Load(); nextCheck = 0; Toasts.Show("Routes loaded"); }, "After changing the folder or the files in it.", !session.Running);
+        });
+        form.Section("Other plugins", FontAwesomeIcon.Plug, () =>
+        {
+            form.Custom("plugins vnavmesh BossMod Wrath Combo Lifestream", () =>
+            {
+                Dependency("vnavmesh", Ipc.NavInstalled, "walks");
+                Dependency("BossMod", Ipc.BossModInstalled, "moves, dodges and attacks");
+                Dependency("Wrath Combo", Ipc.WrathInstalled, "attacks instead of BossMod", optional: true);
+                Dependency("Lifestream", Ipc.LifestreamInstalled, "travels to your Grand Company and its mender", optional: true);
+                return false;
+            });
+        });
+        if (form.End()) Set(() => { });
+    }
+
+    private static void Dependency(string name, bool ok, string what, bool optional = false)
+    {
+        Widgets.Pill(ok ? "Found" : optional ? "Optional" : "Missing", ok ? Theme.Good : optional ? Theme.TextMuted : Theme.Red);
+        ImGui.SameLine();
+        Widgets.Colored(name, Theme.Text);
+        ImGui.SameLine();
+        Widgets.Colored(what, Theme.TextMuted);
+    }
+}

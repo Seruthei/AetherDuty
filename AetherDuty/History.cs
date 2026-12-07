@@ -1,0 +1,57 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace AetherDuty;
+
+/// <param name="Result">Empty when the run was completed, otherwise why it ended.</param>
+public sealed record RunRecord(DateTime Time, uint Duty, string Job, int Level, double Seconds, int Deaths, string Result)
+{
+    [JsonIgnore] public bool Completed => Result.Length == 0;
+}
+
+/// <summary>Every run AetherDuty did, kept in its own file so the settings stay small.</summary>
+public sealed class History
+{
+    private const int Most = 5000;
+    private static string FilePath => Path.Combine(Services.PluginInterface.GetPluginConfigDirectory(), "history.json");
+
+    public List<RunRecord> Runs { get; private set; } = [];
+
+    public void Load()
+    {
+        try { if (File.Exists(FilePath)) Runs = JsonSerializer.Deserialize<List<RunRecord>>(File.ReadAllText(FilePath)) ?? []; }
+        catch (Exception ex)
+        {
+            // Set the unreadable file aside, so the next run doesn't write over it.
+            RunLog.Add("The run history couldn't be read: " + ex.Message, LogKind.Warning);
+            try { File.Move(FilePath, FilePath + ".unreadable", true); } catch (Exception e) { Services.Log.Warning(e.Message); }
+        }
+    }
+
+    public void Add(RunRecord r)
+    {
+        Runs.Add(r);
+        if (Runs.Count > Most) Runs = Runs.Skip(Runs.Count - Most).ToList();
+        Save();
+    }
+
+    public void Clear()
+    {
+        Runs.Clear();
+        Save();
+    }
+
+    private void Save()
+    {
+        try
+        {
+            File.WriteAllText(FilePath + ".new", JsonSerializer.Serialize(Runs));
+            File.Move(FilePath + ".new", FilePath, true);
+        }
+        catch (Exception ex) { RunLog.Add("The run history couldn't be saved: " + ex.Message, LogKind.Warning); }
+    }
+}

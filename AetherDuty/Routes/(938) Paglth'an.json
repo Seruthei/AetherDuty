@@ -1,0 +1,345 @@
+{
+  "Actions": [
+    {
+      "Tag": "None",
+      "Name": "KillInRange",
+      "Position": {
+        "X": -763.01324,
+        "Y": 3.197323,
+        "Z": 274.97012
+      },
+      "Arguments": [
+        "20"
+      ],
+      "Conditions": [],
+      "Note": ""
+    },
+    {
+      "Tag": "None",
+      "Name": "KillInRange",
+      "Position": {
+        "X": -671.7338,
+        "Y": 2.492319,
+        "Z": 193.77646
+      },
+      "Arguments": [
+        "30"
+      ],
+      "Conditions": [],
+      "Note": ""
+    },
+    {
+      "Tag": "None",
+      "Name": "MoveTo",
+      "Position": {
+        "X": -545.87537,
+        "Y": -0.004441142,
+        "Z": 144.76093
+      },
+      "Arguments": [
+        ""
+      ],
+      "Conditions": [],
+      "Note": ""
+    },
+    {
+      "Tag": "None",
+      "Name": "Boss",
+      "Position": {
+        "X": -519.29,
+        "Y": -0.03,
+        "Z": 146.56
+      },
+      "Arguments": [
+        ""
+      ],
+      "Conditions": [],
+      "Note": "Amhuluk"
+    },
+    {
+      "Tag": "None",
+      "Name": "MoveTo",
+      "Position": {
+        "X": -377.21667,
+        "Y": -10.319313,
+        "Z": 202.77686
+      },
+      "Arguments": [
+        ""
+      ],
+      "Conditions": [],
+      "Note": ""
+    },
+    {
+      "Tag": "None",
+      "Name": "MoveTo",
+      "Position": {
+        "X": -345.05426,
+        "Y": -10.274317,
+        "Z": 176.16696
+      },
+      "Arguments": [
+        ""
+      ],
+      "Conditions": [],
+      "Note": ""
+    },
+    {
+      "Tag": "Treasure",
+      "Name": "TreasureCoffer",
+      "Position": {
+        "X": -334.1114,
+        "Y": -10.001604,
+        "Z": 166.74666
+      },
+      "Arguments": [],
+      "Conditions": [],
+      "Note": ""
+    },
+    {
+      "Tag": "None",
+      "Name": "KillInRange",
+      "Position": {
+        "X": -258.40604,
+        "Y": -23.198515,
+        "Z": 161.41756
+      },
+      "Arguments": [
+        "40"
+      ],
+      "Conditions": [],
+      "Note": ""
+    },
+    {
+      "Tag": "None",
+      "Name": "MoveTo",
+      "Position": {
+        "X": -215.05872,
+        "Y": -23.343822,
+        "Z": 107.103516
+      },
+      "Arguments": [
+        ""
+      ],
+      "Conditions": [],
+      "Note": ""
+    },
+    {
+      "Tag": "Treasure",
+      "Name": "TreasureCoffer",
+      "Position": {
+        "X": -197.78024,
+        "Y": -23.0,
+        "Z": 122.59932
+      },
+      "Arguments": [],
+      "Conditions": [],
+      "Note": ""
+    },
+    {
+      "Tag": "None",
+      "Name": "MoveTo",
+      "Position": {
+        "X": -175.23624,
+        "Y": -25.19692,
+        "Z": 64.2298
+      },
+      "Arguments": [
+        ""
+      ],
+      "Conditions": [],
+      "Note": ""
+    },
+    {
+      "Tag": "None",
+      "Name": "Boss",
+      "Position": {
+        "X": -175.07,
+        "Y": -25.0,
+        "Z": 39.82
+      },
+      "Arguments": [
+        ""
+      ],
+      "Conditions": [],
+      "Note": "Magitek Core"
+    },
+    {
+      "Tag": "Treasure",
+      "Name": "TreasureCoffer",
+      "Position": {
+        "X": -76.30502,
+        "Y": -25.123917,
+        "Z": 3.9335263
+      },
+      "Arguments": [],
+      "Conditions": [],
+      "Note": ""
+    },
+    {
+      "Tag": "None",
+      "Name": "MoveTo",
+      "Position": {
+        "X": -75.70424,
+        "Y": -25.15023,
+        "Z": -13.117281
+      },
+      "Arguments": [
+        ""
+      ],
+      "Conditions": [],
+      "Note": ""
+    },
+    {
+      "Tag": "None",
+      "Name": "Interactable",
+      "Position": {
+        "X": -68.83,
+        "Y": -24.96,
+        "Z": -10.01
+      },
+      "Arguments": [
+        "2011495"
+      ],
+      "Conditions": [],
+      "Note": "Dragon"
+    },
+    {
+      "Tag": "None",
+      "Name": "WaitFor",
+      "Position": {
+        "X": 0.0,
+        "Y": 0.0,
+        "Z": 0.0
+      },
+      "Arguments": [
+        "IsReady"
+      ],
+      "Conditions": [],
+      "Note": ""
+    },
+    {
+      "Tag": "None",
+      "Name": "Wait",
+      "Position": {
+        "X": 0.0,
+        "Y": 0.0,
+        "Z": 0.0
+      },
+      "Arguments": [
+        "1000"
+      ],
+      "Conditions": [],
+      "Note": ""
+    },
+    {
+      "Tag": "None",
+      "Name": "ModifyIndex",
+      "Position": {
+        "X": 0.0,
+        "Y": 0.0,
+        "Z": 0.0
+      },
+      "Arguments": [
+        "-1"
+      ],
+      "Conditions": [
+        {
+          "$type": "AutoDuty.Data.PathActionConditionConditionFlag, AutoDuty",
+          "flag": "UsingChocoboTaxi"
+        }
+      ],
+      "Note": ""
+    },
+    {
+      "Tag": "None",
+      "Name": "MoveTo",
+      "Position": {
+        "X": 716.27924,
+        "Y": -55.500168,
+        "Z": -97.20702
+      },
+      "Arguments": [],
+      "Conditions": [],
+      "Note": ""
+    },
+    {
+      "Tag": "Treasure",
+      "Name": "TreasureCoffer",
+      "Position": {
+        "X": 722.1185,
+        "Y": -55.0,
+        "Z": -121.37007
+      },
+      "Arguments": [],
+      "Conditions": [],
+      "Note": ""
+    },
+    {
+      "Tag": "None",
+      "Name": "MoveTo",
+      "Position": {
+        "X": 766.16437,
+        "Y": -56.08054,
+        "Z": -98.5338
+      },
+      "Arguments": [
+        ""
+      ],
+      "Conditions": [],
+      "Note": ""
+    },
+    {
+      "Tag": "None",
+      "Name": "Boss",
+      "Position": {
+        "X": 801.78,
+        "Y": -57.0,
+        "Z": -97.05
+      },
+      "Arguments": [
+        ""
+      ],
+      "Conditions": [],
+      "Note": "Lunar Bahamut"
+    }
+  ],
+  "Meta": {
+    "CreatedAt": 106,
+    "Changelog": [
+      {
+        "Version": 161,
+        "Change": "Converted to new JSON Structure"
+      },
+      {
+        "Version": 163,
+        "Change": "Converted to newer JSON Structure"
+      },
+      {
+        "Version": 164,
+        "Change": "Converted to JSON Structure with Tags"
+      },
+      {
+        "Version": 188,
+        "Change": "Changed waiting time after interacting with Dragon"
+      },
+      {
+        "Version": 188,
+        "Change": "Additional safety steps"
+      },
+      {
+        "Version": 189,
+        "Change": "Adjusted tags to string values"
+      },
+      {
+        "Version": 304,
+        "Change": "Version update"
+      },
+      {
+        "Version": 315,
+        "Change": "Complete overhaul"
+      }
+    ],
+    "Notes": []
+  }
+}

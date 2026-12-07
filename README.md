@@ -1,0 +1,68 @@
+# AetherDuty
+
+A Dalamud plugin for Final Fantasy XIV that runs duties on a loop. It shows each dungeon's loot table, keeps the items you
+pick safe from desynthesis and Grand Company turn-ins, and stops once you have as many as you want.
+
+> **Early version.** Much of this hasn't been tested in the game yet, so stay nearby while it runs. Desynthesis and turn-ins
+> get rid of gear for good. They're switched off until you turn them on.
+
+> **At your own risk.** This automates gameplay, which is against the game's terms of service. Dalamud's official repository
+> wouldn't accept it.
+
+## What you need
+
+- [vnavmesh](https://github.com/awgil/ffxiv_navmesh), which does the walking
+- BossMod, which moves, dodges and attacks
+- Optional: Wrath Combo (attacks instead of BossMod) and Lifestream (travel to your Grand Company)
+
+## Install
+
+1. In game, type `/xlsettings` and open the **Experimental** tab.
+2. Under **Custom Plugin Repositories**, paste this link into the empty box:
+   ```
+   https://raw.githubusercontent.com/Seruthei/AetherDuty/main/repo.json
+   ```
+3. Click **+**, then **Save and Close**.
+4. Type `/xlplugins`, search for **AetherDuty** and click **Install**.
+5. Open it with `/aetherduty` or `/aed`, pick a duty and press Start.
+
+## What it does
+
+- **Running:** one duty, a playlist, or leveling that picks the highest Duty Support dungeon for your job. Enters with Duty
+  Support or unsynced and alone.
+- **Pausing:** take over whenever you like. Resume carries on from where you're standing. If it gets stuck, it pauses and
+  says why.
+- **Loot:** drops for each boss and coffer, with chances where they're known. Keep an item, or stop after a number of them.
+- **Between runs:** best gear, repairs, materia, food, desynthesis, Expert Delivery, and your own chat commands.
+- **Stopping:** after a number of runs, or at a loot goal, level, item level, or when rested EXP or bag space runs out.
+
+## Routes
+
+The routes AetherDuty comes with are from [AutoDuty](https://github.com/erdelf/AutoDuty), made by its authors and contributors.
+Thank you! To use your own in the same format, enter their folder under **Settings > Routes** and press **Reload**.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `/aetherduty` or `/aed` | Opens the window |
+| `/aetherduty start` | Starts or resumes |
+| `/aetherduty pause` | Pauses or resumes |
+| `/aetherduty finish` | Stops after the current run |
+| `/aetherduty stop` | Stops right away |
+
+## Build it yourself (Windows)
+
+1. Install the **.NET 10 SDK** (x64) and launch the game with Dalamud (XIVLauncher) at least once.
+2. In the inner `AetherDuty` folder (the one with `AetherDuty.csproj`), run:
+   ```
+   dotnet build -c Debug
+   ```
+3. In game, add the full path to `AetherDuty\bin\Debug\AetherDuty.dll` under `/xlsettings` > **Experimental** >
+   **Dev Plugin Locations**. Turn off the installed version first, so you don't run both.
+
+This is an unofficial fan project, not affiliated with or endorsed by Square Enix.
+
+## License
+
+GPL-3; see [LICENSE](LICENSE). This doesn't cover the routes, which belong to AutoDuty's authors. Credits for other people's work are in [NOTICE.md](NOTICE.md).

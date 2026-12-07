@@ -1,0 +1,126 @@
+{
+  "Actions": [
+    {
+      "Tag": "None",
+      "Name": "Boss",
+      "Position": {
+        "X": -775.0,
+        "Y": -400.0,
+        "Z": -600.0
+      },
+      "Arguments": [
+        ""
+      ],
+      "Conditions": [],
+      "ConditionsWhile": [
+        {
+          "$type": "AutoDuty.Data.PathActionConditionDistance, AutoDuty",
+          "origin": "Location",
+          "originId": 0,
+          "originLoc": {
+            "X": -775.0,
+            "Y": -400.0,
+            "Z": -600.0
+          },
+          "target": "Player",
+          "targetId": 0,
+          "targetLoc": {
+            "X": 0.0,
+            "Y": 0.0,
+            "Z": 0.0
+          },
+          "operatorValue": "<",
+          "distance": 100.0
+        }
+      ],
+      "ConditionsUntil": [],
+      "Note": "The Ultima Weapon 14587",
+      "Flags": "None"
+    },
+    {
+      "Tag": "None",
+      "Name": "Wait",
+      "Position": {
+        "X": 0.0,
+        "Y": 0.0,
+        "Z": 0.0
+      },
+      "Arguments": [
+        "1000"
+      ],
+      "Conditions": [],
+      "ConditionsWhile": [],
+      "ConditionsUntil": [
+        {
+          "$type": "AutoDuty.Data.PathActionConditionNot, AutoDuty",
+          "condition": {
+            "$type": "AutoDuty.Data.PathActionConditionCollision, AutoDuty",
+            "type": "CollisionBox",
+            "id": 39034187885314048
+          }
+        }
+      ],
+      "Note": "",
+      "Flags": "None"
+    },
+    {
+      "Tag": "None",
+      "Name": "Boss",
+      "Position": {
+        "X": -705.0,
+        "Y": -185.66,
+        "Z": 480.0
+      },
+      "Arguments": [
+        ""
+      ],
+      "Conditions": [],
+      "ConditionsWhile": [],
+      "ConditionsUntil": [],
+      "Note": "The Ultima Weapon 14592",
+      "Flags": "None"
+    }
+  ],
+  "Meta": {
+    "CreatedAt": 106,
+    "Changelog": [
+      {
+        "Version": 161,
+        "Change": "Converted to new JSON Structure"
+      },
+      {
+        "Version": 163,
+        "Change": "Converted to newer JSON Structure"
+      },
+      {
+        "Version": 164,
+        "Change": "Converted to JSON Structure with Tags"
+      },
+      {
+        "Version": 189,
+        "Change": "Adjusted tags to string values"
+      },
+      {
+        "Version": 299,
+        "Change": "Added Boss names."
+      },
+      {
+        "Version": 304,
+        "Change": "Version update"
+      },
+      {
+        "Version": 304,
+        "Change": "shortened Wait time"
+      },
+      {
+        "Version": 325,
+        "Change": "Stabilized.. I think"
+      },
+      {
+        "Version": 396,
+        "Change": "Stabilized P1 & P2 transition"
+      }
+    ],
+    "Notes": []
+  }
+}

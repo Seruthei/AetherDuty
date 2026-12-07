@@ -1,0 +1,26 @@
+<Project Sdk="Dalamud.NET.Sdk/15.0.0">
+
+  <PropertyGroup>
+    <Version>0.1.0.0</Version>
+    <Description>Runs duties on a loop, with loot goals and item protection.</Description>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Routes through each duty, read from the Routes folder next to the plugin. -->
+    <None Include="Routes\**\*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Menu clicks and chat commands. -->
+    <PackageReference Include="ECommons" Version="3.2.1.26" />
+    <!-- Dungeon loot tables. GPL-3, which is why AetherDuty is GPL-3 too. -->
+    <PackageReference Include="LuminaSupplemental.Excel" Version="7.0.1" />
+  </ItemGroup>
+
+  <!-- The look shared by all the plugins. -->
+  <Import Project="AetherUI\AetherUI.props" />
+
+</Project>

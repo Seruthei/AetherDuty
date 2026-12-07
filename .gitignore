@@ -1,0 +1,17 @@
+# Build output
+bin/
+obj/
+
+# IDEs
+.vs/
+.idea/
+.vscode/
+*.user
+*.suo
+
+# OS junk
+Thumbs.db
+.DS_Store
+
+# Never commit plugin settings (they can hold character names)
+pluginConfigs/

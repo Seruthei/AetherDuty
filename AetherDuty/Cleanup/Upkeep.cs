@@ -1,0 +1,212 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Numerics;
+using System.Threading;
+using System.Threading.Tasks;
+using AetherDuty.Game;
+using Dalamud.Game.ClientState.Conditions;
+using ECommons.Automation;
+using ECommons.UIHelpers.AddonMasterImplementations;
+using FFXIVClientStructs.FFXIV.Client.Game;
+using FFXIVClientStructs.FFXIV.Client.Game.UI;
+using FFXIVClientStructs.FFXIV.Client.UI.Misc;
+using Lumina.Excel.Sheets;
+
+namespace AetherDuty.Cleanup;
+
+/// <summary>Getting ready for a run: gear, repairs, materia and food.</summary>
+internal static class Upkeep
+{
+    private const uint HighQuality = 1_000_000, Meal = 46, WellFed = 48;
+
+    // Menders in the Grand Company cities: territory, object ID and where they stand.
+    private static readonly Dictionary<byte, (uint Territory, uint Npc, Vector3 At)> Menders = new()
+    {
+        [1] = (128, 1003251, new(17.7f, 40.2f, 4.0f)),
+        [2] = (132, 1000394, new(24.9f, -8.0f, 93.2f)),
+        [3] = (130, 1004416, new(32.9f, 7.0f, -81.3f)),
+    };
+
+    public static async Task Run(Configuration cfg, Action<string> status, CancellationToken ct)
+    {
+        await Wait.Must(() => GameUi.Ready && !GameUi.InCombat, 60_000, "Your character is busy", ct);
+        if (cfg.EquipBest) await Equip(cfg, status, ct);
+        if (cfg.Repair != RepairMode.Off && LowestCondition() < cfg.RepairBelow) await Repair(cfg, status, ct);
+        if (cfg.ExtractMateria && ReadyForMateria() > 0) await Extract(status, ct);
+        if (cfg.Food != 0 && MinutesFed() < cfg.FoodMinutes) await Eat(cfg.Food, status, ct);
+    }
+
+    /// <summary>Why the chosen upkeep can't work, or null.</summary>
+    public static unsafe string? Problem(Configuration cfg)
+    {
+        if (cfg.Repair != RepairMode.Mender) return null;
+        if (!Menders.ContainsKey(PlayerState.Instance()->GrandCompany)) return "Repairs at a mender need a Grand Company, since AetherDuty uses the mender in its city";
+        return Ipc.LifestreamInstalled ? null : "Repairs at a mender need the Lifestream plugin to get there";
+    }
+
+    // ---------------- gear ----------------
+
+    /// <summary>Also called before anything is desynthesized or turned in, so an upgrade is worn (and safe) by then.</summary>
+    public static async Task Equip(Configuration cfg, Action<string> status, CancellationToken ct)
+    {
+        await Wait.Must(() => GameUi.Ready && !GameUi.InCombat, 60_000, "Your character is busy", ct);
+        status("Putting on your best gear");
+        if (!AskForBest()) return;
+        await Wait.For(() => !Asking(), 5000, ct);
+        await Wait.Ms(300, ct);
+        PutOn();
+        await Wait.Ms(1500, ct);
+        if (cfg.SaveGearset) Save();
+        await Wait.Ms(300, ct);
+    }
+
+    private static unsafe bool AskForBest() => RecommendEquipModule.Instance()->SetupForClassJob((byte)Services.PlayerState.ClassJob.RowId);
+    private static unsafe bool Asking() => RecommendEquipModule.Instance()->IsUpdating;
+    private static unsafe void PutOn() => RecommendEquipModule.Instance()->EquipRecommendedGear();
+
+    private static unsafe void Save()
+    {
+        var m = RaptureGearsetModule.Instance();
+        int i = m->CurrentGearsetIndex;
+        // Only the set for the job you're on.
+        if (i >= 0 && m->IsValidGearset(i) && m->GetGearset(i)->ClassJob == Services.PlayerState.ClassJob.RowId) m->UpdateGearset(i);
+    }
+
+    // ---------------- repairs ----------------
+
+    private static unsafe IEnumerable<(int Condition, int Spiritbond)> Worn()
+    {
+        var res = new List<(int, int)>();
+        var c = InventoryManager.Instance()->GetInventoryContainer(InventoryType.EquippedItems);
+        if (c == null) return res;
+        for (int i = 0; i < c->Size; i++)
+        {
+            var s = c->GetInventorySlot(i);
+            if (s != null && s->ItemId != 0 && i != 13) res.Add((s->Condition, s->SpiritbondOrCollectability));   // 13 = soul crystal
+        }
+        return res;
+    }
+
+    /// <summary>How worn the worst piece is, in percent.</summary>
+    public static int LowestCondition() => Worn().Select(w => w.Condition / 300).DefaultIfEmpty(100).Min();
+
+    private static async Task Repair(Configuration cfg, Action<string> status, CancellationToken ct)
+    {
+        int before = LowestCondition();
+        status($"Repairing your gear ({before}%)");
+        if (cfg.Repair == RepairMode.Myself)
+        {
+            RepairWorn();
+            await Wait.For(() => LowestCondition() > before, 8000, ct);
+            await Wait.For(() => !Services.Condition[ConditionFlag.Occupied39], 10_000, ct);
+        }
+        else await VisitMender(status, ct);
+
+        if (LowestCondition() > before) return;
+        var why = cfg.Repair == RepairMode.Myself ? "Couldn't repair your gear. Check that you have dark matter and a high enough crafter" : "The mender didn't repair your gear. Check that you have enough gil";
+        if (before <= 5) throw new RunStopped(why);
+        RunLog.Add(why, LogKind.Warning);
+    }
+
+    private static unsafe void RepairWorn() => RepairManager.Instance()->RepairEquipped(false);
+
+    private static async Task VisitMender(Action<string> status, CancellationToken ct)
+    {
+        if (!Menders.TryGetValue(Company(), out var m)) return;
+        status("Going to the mender");
+        if (Services.ClientState.TerritoryType != m.Territory) await Travel.ToGrandCompany(ct);
+        await Travel.WalkTo(m.At, 3, "Couldn't reach the mender", ct);
+
+        long nextTry = 0;
+        await Wait.Must(() =>
+        {
+            if (GameUi.IsReady("Repair")) return true;
+            if (Pause.Now < nextTry) return false;
+            nextTry = Pause.Now + 800;
+            if (GameUi.ClickTalk() || GameUi.SelectString(MenuText())) return false;
+            if (GameUi.Ready && GameUi.Find(m.Npc) is { } o) GameUi.Interact(o);
+            return false;
+        }, 20_000, "The mender's window didn't open", ct);
+        int before = LowestCondition();
+        await Wait.Ms(500, ct);
+        RepairAll();
+        await Wait.For(() => GameUi.YesNo(true), 3000, ct);
+        await Wait.For(() => LowestCondition() > before, 8000, ct);
+        await Wait.Ms(500, ct);
+        GameUi.Close("Repair");
+        await Wait.For(() => { GameUi.ClickTalk(); return GameUi.Ready; }, 10_000, ct);
+    }
+
+    private static unsafe byte Company() => PlayerState.Instance()->GrandCompany;
+    private static unsafe void RepairAll() => new AddonMaster.Repair(GameUi.Get("Repair")).RepairAll();
+    private static string MenuText() => Services.Data.GetExcelSheet<CustomTalk>().GetRowOrDefault(720915)?.MainOption.ExtractText() ?? "";
+
+    // ---------------- materia ----------------
+
+    private static int ReadyForMateria() => Worn().Count(w => w.Spiritbond >= 10_000);
+
+    /// <summary>The same steps as AetherTweaks' Auto Materia Extraction: open the window, press the first ready item, confirm.</summary>
+    private static async Task Extract(Action<string> status, CancellationToken ct)
+    {
+        status("Extracting materia");
+        int tries = 0, left = ReadyForMateria();
+        while (left > 0 && tries < 12 && Inventory.FreeSlots() > 0)
+        {
+            tries++;
+            if (Services.Condition[ConditionFlag.Occupied39]) { await Wait.For(() => !Services.Condition[ConditionFlag.Occupied39], 8000, ct); continue; }
+            if (GameUi.IsReady("MaterializeDialog")) { Fire("MaterializeDialog", 0); await Wait.For(() => ReadyForMateria() < left, 5000, ct); }
+            else if (GameUi.IsReady("Materialize")) { Fire("Materialize", 2, 0); await Wait.For(() => GameUi.IsReady("MaterializeDialog"), 1500, ct); }
+            else { GameUi.UseGeneralAction(14); await Wait.For(() => GameUi.IsReady("Materialize"), 2000, ct); await Wait.Ms(400, ct); }
+            int now = ReadyForMateria();
+            if (now < left) (left, tries) = (now, 0);
+        }
+        await Wait.For(() => !Services.Condition[ConditionFlag.Occupied39], 8000, ct);
+        GameUi.Close("Materialize");
+        await Wait.For(() => GameUi.Ready, 5000, ct);
+    }
+
+    private static unsafe void Fire(string window, params object[] values)
+    {
+        var a = GameUi.Get(window);
+        if (a != null) Callback.Fire(a, true, values);
+    }
+
+    // ---------------- food ----------------
+
+    /// <summary>Every meal in your bags, high quality separately.</summary>
+    public static List<(uint Id, string Name, int Count)> Meals()
+    {
+        var sheet = Services.Data.GetExcelSheet<Item>();
+        return Inventory.InBags().Where(b => sheet.GetRowOrDefault(b.ItemId)?.ItemUICategory.RowId == Meal)
+            .GroupBy(b => b.ItemId + (IsHq(b) ? HighQuality : 0))
+            .Select(g => (g.Key, MealName(g.Key), g.Sum(b => b.Quantity))).OrderBy(m => m.Item2).ToList();
+    }
+
+    private static unsafe bool IsHq(BagItem b)
+    {
+        var s = Inventory.Slot(b.Bag, b.Slot);
+        return s != null && s->IsHighQuality();
+    }
+
+    public static string MealName(uint id) => Inventory.Name(id % HighQuality) + (id >= HighQuality ? " (HQ)" : "");
+
+    private static float MinutesFed() =>
+        (Services.ObjectTable.LocalPlayer?.StatusList.FirstOrDefault(s => s.StatusId == WellFed)?.RemainingTime ?? 0) / 60;
+
+    private static async Task Eat(uint food, Action<string> status, CancellationToken ct)
+    {
+        if (!Meals().Exists(m => m.Id == food)) { RunLog.Add($"You're out of {MealName(food)}, carrying on without it", LogKind.Warning); return; }
+        status($"Eating {MealName(food)}");
+        float before = MinutesFed();
+        for (int i = 0; i < 3 && MinutesFed() <= before; i++)
+        {
+            await Wait.For(() => GameUi.Ready, 5000, ct);
+            UseItem(food);
+            await Wait.For(() => MinutesFed() > before, 5000, ct);
+        }
+        await Wait.For(() => GameUi.Ready, 5000, ct);
+    }
+
+    private static unsafe void UseItem(uint id) => ActionManager.Instance()->UseAction(ActionType.Item, id, 0xE0000000, 65535);
+}

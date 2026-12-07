@@ -1,0 +1,91 @@
+{
+  "Actions": [
+    {
+      "Tag": "None",
+      "Name": "Interactable",
+      "Position": {
+        "X": -15.032367,
+        "Y": 0.05813718,
+        "Z": 16.869753
+      },
+      "Arguments": [
+        "2000633"
+      ],
+      "Conditions": [],
+      "Note": "Silent Terminal"
+    },
+    {
+      "Tag": "None",
+      "Name": "Boss",
+      "Position": {
+        "X": 2.0,
+        "Y": 0.0,
+        "Z": -2.0
+      },
+      "Arguments": [
+        ""
+      ],
+      "Conditions": [],
+      "Note": "Clockwork Brigade"
+    },
+    {
+      "Tag": "None",
+      "Name": "ModifyIndex",
+      "Position": {
+        "X": 0.0,
+        "Y": 0.0,
+        "Z": 0.0
+      },
+      "Arguments": [
+        "-1"
+      ],
+      "Conditions": [
+        {
+          "$type": "AutoDuty.Data.PathActionConditionObjectData, AutoDuty",
+          "baseId": 2000615,
+          "property": "EventState",
+          "value": 7
+        }
+      ],
+      "Note": "Goes back if the gauntlet is still ongoing."
+    }
+  ],
+  "Meta": {
+    "CreatedAt": 106,
+    "Changelog": [
+      {
+        "Version": 161,
+        "Change": "Converted to new JSON Structure"
+      },
+      {
+        "Version": 163,
+        "Change": "Converted to newer JSON Structure"
+      },
+      {
+        "Version": 164,
+        "Change": "Converted to JSON Structure with Tags"
+      },
+      {
+        "Version": 189,
+        "Change": "Adjusted tags to string values"
+      },
+      {
+        "Version": 221,
+        "Change": ""
+      },
+      {
+        "Version": 299,
+        "Change": "Added a Boss step with a loop Condition. Removed excess MoveTo steps and the Wait steps."
+      },
+      {
+        "Version": 300,
+        "Change": ""
+      },
+      {
+        "Version": 304,
+        "Change": "Version update"
+      }
+    ],
+    "Notes": []
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "Actions": [
+    {
+      "Tag": "None",
+      "Name": "Boss",
+      "Position": {
+        "X": 100.0,
+        "Y": -6.0573E-16,
+        "Z": 95.0
+      },
+      "Arguments": [
+        ""
+      ],
+      "Conditions": [],
+      "Note": "",
+      "Flags": "None"
+    }
+  ],
+  "Meta": {
+    "CreatedAt": 221,
+    "Changelog": [
+      {
+        "Version": 304,
+        "Change": "Version update"
+      },
+      {
+        "Version": 378,
+        "Change": "Replaced with Boss Step"
+      }
+    ],
+    "Notes": []
+  }
+}

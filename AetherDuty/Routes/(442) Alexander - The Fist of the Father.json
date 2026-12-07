@@ -1,0 +1,96 @@
+{
+  "Actions": [
+    {
+      "Tag": "None",
+      "Name": "ChatCommand",
+      "Position": {
+        "X": 0.0,
+        "Y": 0.0,
+        "Z": 0.0
+      },
+      "Arguments": [
+        "/vnav rebuild"
+      ],
+      "Conditions": [],
+      "Note": "Rebuilds the map to consistently get through the first (RNG) room when doing multiple runs."
+    },
+    {
+      "Tag": "None",
+      "Name": "MoveTo",
+      "Position": {
+        "X": 0.6198486,
+        "Y": -7.0620775,
+        "Z": 42.036247
+      },
+      "Arguments": [],
+      "Conditions": [],
+      "Note": ""
+    },
+    {
+      "Tag": "None",
+      "Name": "ChatCommand",
+      "Position": {
+        "X": 0.0029658754,
+        "Y": -7.643527,
+        "Z": 22.298733
+      },
+      "Arguments": [
+        "/ac \"Arm's Length\""
+      ],
+      "Conditions": [
+        {
+          "$type": "AutoDuty.Data.PathActionConditionJob, AutoDuty",
+          "job": "Tanks, Melee, Aiming"
+        }
+      ],
+      "Note": ""
+    },
+    {
+      "Tag": "None",
+      "Name": "ChatCommand",
+      "Position": {
+        "X": 0.0029658754,
+        "Y": -7.643527,
+        "Z": 22.298733
+      },
+      "Arguments": [
+        "/ac \"Surecast\""
+      ],
+      "Conditions": [
+        {
+          "$type": "AutoDuty.Data.PathActionConditionJob, AutoDuty",
+          "job": "Healers, Casters"
+        }
+      ],
+      "Note": ""
+    },
+    {
+      "Tag": "None",
+      "Name": "Boss",
+      "Position": {
+        "X": -0.04,
+        "Y": -23.9,
+        "Z": -161.8
+      },
+      "Arguments": [
+        ""
+      ],
+      "Conditions": [],
+      "Note": "Oppressor"
+    }
+  ],
+  "Meta": {
+    "CreatedAt": 284,
+    "Changelog": [
+      {
+        "Version": 298,
+        "Change": ""
+      },
+      {
+        "Version": 304,
+        "Change": "Version update"
+      }
+    ],
+    "Notes": []
+  }
+}

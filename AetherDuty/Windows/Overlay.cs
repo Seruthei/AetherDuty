@@ -1,0 +1,73 @@
+using System;
+using System.Numerics;
+using AetherDuty.Game;
+using Dalamud.Bindings.ImGui;
+using Dalamud.Interface;
+using Dalamud.Interface.Windowing;
+
+namespace AetherDuty.Windows;
+
+/// <summary>A small window while a run is going: what it's doing, and pause and stop within reach.</summary>
+public sealed class Overlay : Window
+{
+    private readonly Configuration cfg;
+    private readonly Session session;
+    private readonly MainWindow main;
+
+    public Overlay(Configuration cfg, Session session, MainWindow main)
+        : base("AetherDuty overlay###AetherDutyOverlay", ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoFocusOnAppearing)
+    {
+        (this.cfg, this.session, this.main) = (cfg, session, main);
+        IsOpen = true;
+        RespectCloseHotkey = false;                                      // Escape shouldn't take the pause button away
+        DisableWindowSounds = true;
+    }
+
+    public override bool DrawConditions() => session.Running && cfg.Overlay && !main.IsOpen;
+    public override void PreDraw() => Theme.Push(Theme.Px(14, 12));
+    public override void PostDraw() => Theme.Pop();
+
+    public override void Draw()
+    {
+        Widgets.Reset();
+        float width = Theme.Px(330);
+        Widgets.Colored(Widgets.Fit(session.Current?.Name ?? "AetherDuty", width - Theme.Px(80)), Theme.Text);
+        var time = session.Elapsed.Elapsed.ToString(@"h\:mm\:ss");
+        ImGui.SameLine(ImGui.GetCursorPosX() + width - ImGui.CalcTextSize(time).X);
+        Widgets.Colored(time, Theme.TextFaint);
+
+        var (text, color) = Line(session);
+        var shown = Widgets.Fit(text, width);
+        Widgets.Colored(shown, color);
+        if (shown != text) Widgets.Tip(text);
+        Widgets.ProgressBar(session.RouteProgress, width, Theme.Px(5), session.Paused ? Theme.Amber : null);
+
+        Buttons(session, small: true);
+        ImGui.SameLine();
+        if (Widgets.IconButton("##open", FontAwesomeIcon.Expand, "Open AetherDuty")) main.IsOpen = true;
+    }
+
+    /// <summary>What's going on, for this window and the main one.</summary>
+    internal static (string Text, Vector4 Color) Line(Session s) =>
+        !s.Paused ? (s.Status, Theme.Blue) : (s.PauseReason.Length > 0 ? "Paused: " + s.PauseReason : "Paused. You have the controls", Theme.Amber);
+
+    internal static void Buttons(Session s, bool small = false)
+    {
+        if (s.Paused)
+        {
+            if (Widgets.Button("Resume", ButtonKind.Primary, small: small, icon: FontAwesomeIcon.Play)) s.Resume();
+            Widgets.Tip("Carries on from where you are now.");
+        }
+        else
+        {
+            if (Widgets.Button("Pause", small: small, icon: FontAwesomeIcon.Pause)) s.Hold();
+            Widgets.Tip("Gives you the controls until you press Resume. The run carries on from where you are then.");
+        }
+        ImGui.SameLine();
+        if (Widgets.Button(s.StopAfterRun ? "Keep going" : "Finish run", small: small)) s.StopAfterRun = !s.StopAfterRun;
+        Widgets.Tip(s.StopAfterRun ? "Stopping after this run. Click to carry on." : "Stop once the current run is done.");
+        ImGui.SameLine();
+        if (Widgets.Button("Stop", ButtonKind.Danger, small: small, icon: FontAwesomeIcon.Stop)) s.Stop();
+        Widgets.Tip("Ends the runs now. Press Start inside the duty to carry on there.");
+    }
+}
