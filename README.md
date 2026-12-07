@@ -61,6 +61,12 @@ Thank you! To use your own in the same format, enter their folder under **Settin
 3. In game, add the full path to `AetherDuty\bin\Debug\AetherDuty.dll` under `/xlsettings` > **Experimental** >
    **Dev Plugin Locations**. Turn off the installed version first, so you don't run both.
 
+## Support
+
+AetherDuty is free and every feature stays free. If you'd like to say thanks, you can leave a tip on
+[Buy Me a Coffee](https://buymeacoffee.com/seruthei) or support it monthly on
+[Patreon](https://www.patreon.com/seruthei).
+
 This is an unofficial fan project, not affiliated with or endorsed by Square Enix.
 
 ## License

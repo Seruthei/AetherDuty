@@ -92,6 +92,9 @@ public sealed class MainWindow : AppWindow
         NavSection("Activity");
         Entry(Page.History, "History", FontAwesomeIcon.ChartBar);
         Entry(Page.Log, "Log", FontAwesomeIcon.List);
+        NavSection("Support AetherDuty");
+        NavLink("Buy Me a Coffee", "https://buymeacoffee.com/seruthei", FontAwesomeIcon.Coffee);
+        NavLink("Patreon", "https://www.patreon.com/seruthei", FontAwesomeIcon.Heart);
     }
 
     private void Entry(Page p, string label, FontAwesomeIcon icon, int count = -1, Vector4? badge = null)
