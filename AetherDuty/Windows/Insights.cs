@@ -72,6 +72,7 @@ internal sealed class Insights(Configuration cfg, Catalog catalog, LootTables lo
         ImGui.SameLine(0, gap);
         Widgets.StatTile("Company seals", s.Seals is { } seals ? Signed(seals) : "-", Theme.Accent, tile);
 
+        if (s.Exp > 0) Widgets.Colored($"+{Experience.Short(s.Exp)} EXP" + (s.Levels.Length > 0 ? $", {s.Levels}" : ""), Theme.Accent);
         var notes = new List<string>();
         if (s.Deaths > 0) notes.Add($"{s.Deaths} death{(s.Deaths == 1 ? "" : "s")}");
         if (s.Desynthesized > 0) notes.Add($"{s.Desynthesized} desynthesized");
@@ -167,6 +168,7 @@ internal sealed class Insights(Configuration cfg, Catalog catalog, LootTables lo
     {
         etas.Clear();
         TimeLeft = null;
+        CompareExp();
         var d = cfg.Mode == PlayMode.OneDuty ? catalog.Selected : session.Current;
         if (d == null) return;
         double? seconds = Estimate.RunSeconds(session.RunTimes, session.History.Runs, d.Id);
@@ -182,6 +184,75 @@ internal sealed class Insights(Configuration cfg, Catalog catalog, LootTables lo
             if (perRun <= 0 && session.Running && session.RunsDone >= 3) perRun = session.Goals.Gained.GetValueOrDefault(g.ItemId) / (double)session.RunsDone;
             etas[g.ItemId] = Estimate.Line(g.Target - have, perRun, seconds);
         }
+    }
+
+    private sealed record ExpRow(DutyInfo Duty, long? Yours, double? Seconds)
+    {
+        public long Best => Yours ?? Duty.Exp;
+    }
+    private List<ExpRow> exp = [];
+    private uint expPick;
+    private ExpState me;
+    private long levelTakes;
+
+    private void CompareExp()
+    {
+        exp = [];
+        if (cfg.Mode != PlayMode.Leveling) return;
+        me = Experience.Now();
+        // Nothing at the highest level.
+        if ((levelTakes = Experience.ToNext(me.Level)) <= 0 || me.Level >= Session.MaxLevel()) return;
+        exp = Experience.Compare(catalog.LevelingOptions()).Select(d => new ExpRow(d, Experience.Yours(session.History.Runs, d.Id), Estimate.RunSeconds([], session.History.Runs, d.Id))).ToList();
+        expPick = (session.Running ? session.Current : catalog.ForLeveling())?.Id ?? 0;
+    }
+
+    /// <summary>What the dungeons your job can do give, so you can see why one is picked. Returns the one you'd rather run.</summary>
+    public DutyInfo? ExpCard(float width)
+    {
+        if (exp.Count == 0) return null;
+        DutyInfo? wanted = null;
+        Widgets.BeginCard(width);
+        Widgets.CardTitle("EXP for each run", "From the game's data: bosses and finishing. Bonuses, like food and rested EXP, aren't included.", FontAwesomeIcon.ChartBar);
+        if (exp.Find(x => x.Duty.Id == expPick) is { Best: > 0 } pick)
+        {
+            int runs = (int)Math.Ceiling(Math.Max(1, levelTakes - me.Exp) / (double)pick.Best);
+            Widgets.Colored($"About {runs:N0} run{(runs == 1 ? "" : "s")} of {pick.Duty.Name} to level {me.Level + 1}" + (pick.Seconds is { } s ? $", roughly {Estimate.Time(runs * s)}" : ""), Theme.Text, wrap: true);
+            Widgets.Space(1);
+        }
+        long most = Math.Max(1, exp.Max(x => x.Duty.Exp));
+        foreach (var x in exp)
+        {
+            using var _ = ImRaii.PushId((int)x.Duty.Id);
+            bool picked = x.Duty.Id == expPick;
+            var p = ImGui.GetCursorScreenPos();
+            float h = ImGui.GetFrameHeight(), line = ImGui.GetTextLineHeight(), right = Widgets.CardInnerRight, button = Theme.Px(86), end = right - button - Theme.Px(12);
+            var gives = $"{Experience.Short(x.Duty.Exp)} EXP, {x.Duty.Exp * 100.0 / levelTakes:0}% of a level";
+            float w = ImGui.CalcTextSize(gives).X;
+            ImGui.SetCursorScreenPos(p + new Vector2(0, (h - line) / 2));
+            Widgets.Colored(Widgets.Fit($"{x.Duty.Level}  {x.Duty.Name}", end - w - Theme.Px(12) - p.X), picked ? Theme.Accent : Theme.Text);
+            ImGui.SetCursorScreenPos(new Vector2(end - w, p.Y + (h - line) / 2));
+            Widgets.Colored(gives, picked ? Theme.Text : Theme.TextMuted);
+            ImGui.SetCursorScreenPos(new Vector2(right - button, p.Y));
+            if (picked) { ImGui.SetCursorScreenPos(new Vector2(right - button, p.Y + (h - line) / 2)); Widgets.Pill(session.Running ? "Running" : "Picked", Theme.Good); }
+            else
+            {
+                if (Widgets.Button("Run this", ButtonKind.Secondary, button, enabled: !session.Running)) wanted = x.Duty;
+                Widgets.Tip("Switches to One duty with this dungeon. It then stays there instead of moving on as you level up.");
+            }
+            ImGui.SetCursorScreenPos(p + new Vector2(0, h + Theme.Px(2)));
+            Widgets.ProgressBar(x.Duty.Exp / (float)most, end - p.X, Theme.Px(5), picked ? Theme.Accent : Theme.TextFaint);
+            if (x.Yours != null || x.Seconds != null)
+            {
+                var own = new List<string>();
+                if (x.Yours is { } y) own.Add($"{Experience.Short(y)} EXP");
+                if (x.Seconds is { } s) own.Add($"{Estimate.Time(s)} a run");
+                if (x.Yours is { } e && x.Seconds is > 0 and var t) own.Add($"{Experience.Short((long)(e * 3600 / t))} EXP an hour");
+                Widgets.Muted("Your runs: " + string.Join(", ", own));
+            }
+            Widgets.Space(1);
+        }
+        Widgets.EndCard();
+        return wanted;
     }
 
     public string? Eta(uint item) => etas.GetValueOrDefault(item);

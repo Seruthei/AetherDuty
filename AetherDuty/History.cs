@@ -11,6 +11,10 @@ namespace AetherDuty;
 public sealed record RunRecord(DateTime Time, uint Duty, string Job, int Level, double Seconds, int Deaths, string Result)
 {
     [JsonIgnore] public bool Completed => Result.Length == 0;
+    /// <summary>What you got in it, also when it failed. 0 at the highest level and in runs from before 0.9.2.</summary>
+    public long Exp { get; init; }
+    /// <summary>From the entrance to the end, so its EXP says what a run gives.</summary>
+    public bool Whole { get; init; }
 }
 
 /// <summary>Every run AetherDuty did, kept in its own file so the settings stay small.</summary>

@@ -225,7 +225,7 @@ public sealed class Session : IDisposable
                 : $"The route for {d.Name} needs steps AetherDuty can't do yet: " + string.Join(", ", route.File.Missing);
     }
 
-    private static unsafe int MaxLevel() => FFXIVClientStructs.FFXIV.Client.Game.UI.PlayerState.Instance()->GetCurrentClassJobMaxLevel();
+    internal static unsafe int MaxLevel() => FFXIVClientStructs.FFXIV.Client.Game.UI.PlayerState.Instance()->GetCurrentClassJobMaxLevel();
 
     // ---------------- when to stop ----------------
 
@@ -310,7 +310,7 @@ public sealed class Session : IDisposable
         ran.Clear();
         startedAt = runBegan = DateTime.Now;
         incident = null;
-        (gilAtStart, sealsAtStart) = (Inventory.Gil, Seals.Held);
+        (gilAtStart, sealsAtStart, expAtStart) = (Inventory.Gil, Seals.Held, Experience.Now());
         var inside = GameUi.InDuty ? Inside() : null;
         if (GameUi.InDuty && inside == null) { Finish("You're in a different duty. Leave it, or pick it here to carry on from where you are", failed: true); return; }
         BossModules.Restore(cfg);
@@ -635,6 +635,7 @@ public sealed class Session : IDisposable
     private DateTime startedAt;
     private long gilAtStart;
     private int sealsAtStart, failedRuns, deaths;
+    private ExpState expAtStart;
     private readonly List<string> ran = [];
     private Fix? endFix;
 
@@ -655,12 +656,15 @@ public sealed class Session : IDisposable
         try
         {
             bool home = OtherCharacters.Home && Services.PlayerState.IsLoaded;
+            var exp = home ? Experience.Now() : default;
             Last = new SessionSummary
             {
                 Started = startedAt, Ended = DateTime.Now, Seconds = Elapsed.Elapsed.TotalSeconds,
                 Runs = RunsDone, FailedRuns = failedRuns, Deaths = deaths,
                 AverageRun = RunTimes.Count > 0 ? RunTimes.Average(t => t.TotalSeconds) : 0,
                 Gil = home ? Inventory.Gil - gilAtStart : null, Seals = home ? Seals.Held - sealsAtStart : null,
+                Exp = History.Runs.Where(r => r.Time >= startedAt).Sum(r => r.Exp),
+                Levels = exp.Job != 0 && exp.Job == expAtStart.Job && exp.Level > expAtStart.Level ? $"{Services.PlayerState.ClassJob.ValueNullable?.Abbreviation.ExtractText()} {expAtStart.Level} to {exp.Level}" : "",
                 Desynthesized = Desynthesized, TurnedIn = TurnedIn,
                 // Gil and seals have their own lines.
                 Loot = Goals.Gained.Where(g => g.Key is not (1 or 20 or 21 or 22)).ToDictionary(g => g.Key, g => g.Value),
@@ -913,6 +917,7 @@ public sealed class Session : IDisposable
         }
 
         long began = Pause.Now;
+        var expBefore = Experience.Now();
         var runner = Walker(route, mode);
         string result = "Stopped";
         TimeSpan Took() => TimeSpan.FromMilliseconds(Pause.Now - began);
@@ -920,6 +925,7 @@ public sealed class Session : IDisposable
         {
             await runner.Run(inside, ct);
             result = "";
+            await Wait.Ms(1000, ct);                                         // the EXP for finishing comes a moment later
         }
         catch (RunStopped ex) when (failures < cfg.RetryRuns)
         {
@@ -935,7 +941,8 @@ public sealed class Session : IDisposable
         finally
         {
             History.Add(new RunRecord(DateTime.Now, d.Id, Services.PlayerState.ClassJob.ValueNullable?.Abbreviation.ExtractText() ?? "", Services.PlayerState.Level,
-                Took().TotalSeconds, runner.Deaths, result));
+                Took().TotalSeconds, runner.Deaths, result)
+                { Exp = Experience.Gained(expBefore, Experience.Now(), Experience.ToNext), Whole = !inside && result.Length == 0 });
             deaths += runner.Deaths;
             if (result.Length > 0 && result != "Stopped") failedRuns++;      // "Stopped" is you pressing Stop
             if (!ran.Contains(d.Name)) ran.Add(d.Name);

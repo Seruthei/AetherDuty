@@ -380,6 +380,7 @@ public sealed class MainWindow : AppWindow
         if (d.DutySupport) { ImGui.SameLine(); Widgets.Pill("Duty Support", Theme.Teal); }
         if (d.Trust) { ImGui.SameLine(); Widgets.Pill("Trust", Theme.Blue); }
         if (d.Players > 4) { ImGui.SameLine(); Widgets.Pill($"{d.Players} players", Theme.Amber); }
+        if (d.Exp > 0 && d.Kind == DutyKind.Dungeon) { ImGui.SameLine(); Widgets.Pill($"{Experience.Short(d.Exp)} EXP", Theme.Accent); }
         if (button != null)
         {
             ImGui.SetCursorScreenPos(p + new Vector2(width - Theme.Px(110), Theme.Px(14)));
@@ -568,9 +569,9 @@ public sealed class MainWindow : AppWindow
             {
                 Set(() => (cfg.Mode, cfg.EquipBest, cfg.LootCoffers, cfg.SeenSetups) = (PlayMode.Leveling, true, true, true));
                 page = Page.Run;
-                Toasts.Show("Leveling is set up: it picks the highest dungeon for your job and wears your best gear");
+                Toasts.Show("Leveling is set up: it picks the dungeon with the most EXP for your job and wears your best gear");
             }
-            Widgets.Tip("Switches to Leveling: the highest Duty Support dungeon your job can do, again and again. Turns on wearing your best gear and opening coffers.");
+            Widgets.Tip("Switches to Leveling: the Duty Support dungeon that gives your job the most EXP, again and again. Turns on wearing your best gear and opening coffers.");
             ImGui.SameLine();
             if (Widgets.Button("Farm one item", icon: FontAwesomeIcon.Gem))
             {
@@ -604,7 +605,7 @@ public sealed class MainWindow : AppWindow
         Numbers(width, $"{session.RunsDone}");
         Widgets.BeginCard(width);
         Widgets.CardTitle("Leveling", icon: FontAwesomeIcon.LevelUpAlt);
-        Widgets.Muted("Runs the highest dungeon your current job can do, and moves on to the next one as you level up. It looks again before every run.");
+        Widgets.Muted("Runs the dungeon that gives your current job the most EXP, and moves on to the next one as you level up. It looks again before every run.");
         using (ImRaii.Disabled(session.Running))
         {
             int with = cfg.LevelWithTrust ? 1 : 0;
@@ -626,6 +627,11 @@ public sealed class MainWindow : AppWindow
             Coffers();
         }
         Widgets.EndCard();
+        if (insights.ExpCard(width) is { } other)
+        {
+            Set(() => (cfg.Mode, cfg.SelectedDuty, cfg.Entry) = (PlayMode.OneDuty, other.Id, catalog.LevelingWay(other)));
+            Toasts.Show($"Switched to One duty: {other.Name}");
+        }
         GoalCard(width);
     }
 
@@ -773,6 +779,13 @@ public sealed class MainWindow : AppWindow
         float y = p.Y + (size.Y - ImGui.GetTextLineHeight()) / 2;
         dl.AddText(new Vector2(p.X + 12, y), Theme.U32(Theme.TextFaint), d.Level.ToString());
         dl.AddText(new Vector2(p.X + 50, y), Theme.U32(fit.Ok ? Theme.Text : Theme.TextFaint), d.Name);
+        if (d.Exp > 0 && d.Kind == DutyKind.Dungeon)
+        {
+            var exp = $"{Experience.Short(d.Exp)} EXP";
+            float x = p.X + width - Theme.Px(190) - ImGui.CalcTextSize(exp).X;
+            // Not over a long name in a narrow window.
+            if (p.X + 62 + ImGui.CalcTextSize(d.Name).X < x) dl.AddText(new Vector2(x, y), Theme.U32(Theme.TextFaint), exp);
+        }
         bool support = fit.Ok && WayInto(d) == EntryMode.DutySupport;
         var tag = fit.Ok ? Catalog.Label(WayInto(d)) : fit.Short;
         dl.AddText(new Vector2(p.X + width - 12 - ImGui.CalcTextSize(tag).X, y), Theme.U32(!fit.Ok ? Theme.Amber : support ? Theme.Teal : Theme.TextMuted), tag);
@@ -1322,14 +1335,14 @@ public sealed class MainWindow : AppWindow
         foreach (var g in runs.GroupBy(r => r.Duty).OrderByDescending(g => g.Count()))
         {
             var ok = g.Where(r => r.Completed).ToList();
-            Row(DutyName(g.Key), $"{ok.Count} of {g.Count()} completed" + (ok.Count > 0 ? $", {Time(ok.Average(r => r.Seconds))} on average" : ""), Theme.TextMuted);
+            Row(DutyName(g.Key), $"{ok.Count} of {g.Count()} completed" + (ok.Count > 0 ? $", {Time(ok.Average(r => r.Seconds))}{(Experience.Yours(ok, g.Key) is { } e ? $" and {Experience.Short(e)} EXP" : "")} on average" : ""), Theme.TextMuted);
         }
         Widgets.EndCard();
 
         Widgets.BeginCard(width);
         Widgets.CardTitle("Latest");
         foreach (var r in Enumerable.Reverse(runs).Take(30))
-            Row($"{r.Time:MMM d, HH:mm}   {DutyName(r.Duty)}", $"{r.Job} {r.Level}, {Time(r.Seconds)}" + (r.Deaths > 0 ? $", {r.Deaths} death{(r.Deaths == 1 ? "" : "s")}" : ""), r.Completed ? Theme.TextMuted : Theme.Amber, r.Result);
+            Row($"{r.Time:MMM d, HH:mm}   {DutyName(r.Duty)}", $"{r.Job} {r.Level}, {Time(r.Seconds)}" + (r.Exp > 0 ? $", +{Experience.Short(r.Exp)} EXP" : "") + (r.Deaths > 0 ? $", {r.Deaths} death{(r.Deaths == 1 ? "" : "s")}" : ""), r.Completed ? Theme.TextMuted : Theme.Amber, r.Result);
         Widgets.EndCard();
         if (session.Trouble.Worst(10) is { Count: > 0 } worst)
         {

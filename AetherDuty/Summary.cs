@@ -35,6 +35,9 @@ public sealed class SessionSummary
     /// <summary>Null when it ended on another character, where a difference would mean nothing.</summary>
     public long? Gil { get; set; }
     public int? Seals { get; set; }
+    public long Exp { get; set; }
+    /// <summary>"WAR 78 to 80", or empty when no level was gained.</summary>
+    public string Levels { get; set; } = "";
     public int Desynthesized { get; set; }
     public int TurnedIn { get; set; }
     public Dictionary<uint, int> Loot { get; set; } = new();

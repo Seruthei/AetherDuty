@@ -25,6 +25,8 @@ public sealed record DutyInfo(uint Id, string Name, int Level, int ItemLevel, ui
     public Difficulty Difficulty { get; init; }
     /// <summary>How many players it's made for.</summary>
     public int Players { get; init; }
+    /// <summary>What its bosses and finishing it give together.</summary>
+    public long Exp { get; init; }
 
     /// <summary>Every way in that the game offers for it.</summary>
     public List<EntryMode> Ways { get; } = [];
@@ -71,6 +73,7 @@ public sealed class Catalog(Configuration cfg)
         var squadron = Services.Data.GetExcelSheet<GcArmyCapture>().Where(c => c.Content.RowId != 0).DistinctBy(c => c.Content.RowId).ToDictionary(c => c.Content.RowId);
         // The difficulty is only in the name, so it's read from the English one whatever language the game is in.
         var english = Services.Data.GetExcelSheet<ContentFinderCondition>(Dalamud.Game.ClientLanguage.English);
+        var instances = Services.Data.GetExcelSheet<Lumina.Excel.Sheets.InstanceContent>();
         Duties = Services.Data.GetExcelSheet<ContentFinderCondition>()
             .Where(c => c.RowId != 0 && paths.ContainsKey(c.TerritoryType.RowId) && c.Name.ExtractText().Length > 0)
             .Select(c => new DutyInfo(c.RowId, Title(c.Name.ExtractText()), c.ClassJobLevelRequired, c.ItemLevelRequired, c.TerritoryType.RowId,
@@ -87,6 +90,7 @@ public sealed class Catalog(Configuration cfg)
                 Kind = KindOf(c),
                 Difficulty = DifficultyOf(c.ContentType.RowId, english.GetRowOrDefault(c.RowId)?.Name.ExtractText() ?? ""),
                 Players = c.ContentMemberType.ValueNullable is { } m ? m.MembersPerParty * System.Math.Max(1, (int)m.PartyCount) : 1,
+                Exp = c.ContentLinkType == 1 && instances.GetRowOrDefault(c.Content.RowId) is { } i ? i.InstanceClearExp + (long)i.FinalBossExp + i.BossExp.Sum(x => (long)x) : 0,
             })
             .OrderBy(d => d.Level).ThenBy(d => d.ItemLevel).ThenBy(d => d.Name).ToList();
         foreach (var d in Duties) d.Ways.AddRange(WaysInto(d));
@@ -161,11 +165,18 @@ public sealed class Catalog(Configuration cfg)
     public DutyInfo? Find(uint id) => Duties.Find(d => d.Id == id);
     public DutyInfo? Selected => Find(cfg.SelectedDuty);
 
-    /// <summary>The highest dungeon your current job can do with Duty Support. At the same level, the one with the lowest gear requirement.</summary>
+    /// <summary>The dungeon that gives your current job the most EXP with Duty Support.</summary>
     /// <param name="not">Dungeons to pass over, because no Trust party can be made for them.</param>
-    public DutyInfo? ForLeveling(HashSet<uint>? not = null) => Duties
-        .Where(d => FitOf(d).Mode == EntryMode.DutySupport && d.Players == 4 && not?.Contains(d.Id) != true && RouteFor(d) is { File.Missing.Count: 0 })
-        .OrderByDescending(d => d.Level).ThenBy(d => d.ItemLevel).FirstOrDefault();
+    public DutyInfo? ForLeveling(HashSet<uint>? not = null) => MostExp(LevelingOptions().Where(d => not?.Contains(d.Id) != true));
+
+    /// <summary>Every dungeon your current job could level in.</summary>
+    public IEnumerable<DutyInfo> LevelingOptions() =>
+        Duties.Where(d => d.Kind == DutyKind.Dungeon && d.Players == 4 && d.Exp > 0 && FitOf(d).Mode == EntryMode.DutySupport && RouteFor(d) is { File.Missing.Count: 0 });
+
+    /// <summary>Not always the highest: Mt. Gulg (79) gives more than Amaurot (80). With the same EXP, the one with the lowest gear requirement.</summary>
+    public static DutyInfo? MostExp(IEnumerable<DutyInfo> duties) => duties
+        .Where(d => d.Kind == DutyKind.Dungeon && d.Players == 4)
+        .OrderByDescending(d => d.Exp).ThenByDescending(d => d.Level).ThenBy(d => d.ItemLevel).FirstOrDefault();
 
     public EntryMode LevelingWay(DutyInfo d) => cfg.LevelWithTrust && d.Trust ? EntryMode.Trust : EntryMode.DutySupport;
 
