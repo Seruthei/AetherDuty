@@ -194,6 +194,21 @@ internal static class Ipc
     /// <summary>The items Gearsetter would put in a gear set, or null when it couldn't be asked.</summary>
     public static List<uint>? UpgradesFor(byte gearset) => Try("Gearsetter", () => Upgrades().InvokeFunc(gearset).ConvertAll(i => i.Item1 % 1_000_000));
 
+    /// <summary>What to put on for a gear set, and where it is now. Null when it couldn't be asked.</summary>
+    public static List<(uint Item, InventoryType? Bag, int? Slot, RaptureGearsetModule.GearsetItemIndex To)>? GearFor(byte gearset) =>
+        Try("Gearsetter", () => Upgrades().InvokeFunc(gearset).ConvertAll(i => (i.Item1 % 1_000_000, i.Item2, i.Item3, i.Item4)));
+
+    // ---------------- Stylist ----------------
+
+    public static bool StylistInstalled => Services.PluginInterface.GetIpcSubscriber<bool>("Stylist.IsBusy").HasFunction;
+    public static bool StylistBusy => Ask("Stylist.IsBusy");
+    /// <summary>Puts on the best gear, also from your bags, and updates the gear set.</summary>
+    public static bool StylistEquip() => Try("Stylist", () =>
+    {
+        Services.PluginInterface.GetIpcSubscriber<bool?, bool?, object>("Stylist.UpdateCurrentGearsetEx").InvokeAction(true, true);
+        return true;
+    });
+
     // ---------------- AutoRetainer ----------------
 
     public static bool AutoRetainerInstalled => Services.PluginInterface.GetIpcSubscriber<bool>("AutoRetainer.PluginState.IsBusy").HasFunction;
@@ -206,9 +221,11 @@ internal static class Ipc
         Services.PluginInterface.GetIpcSubscriber<int?, object>("AutoRetainer.PluginState.EnableSingleMultiMode").InvokeAction(what);
         return true;
     });
-    public static void StopMultiMode() => Try("AutoRetainer multi mode off", () =>
+    public static void StopMultiMode() => SetMultiMode(false);
+    /// <summary>On stays on, until you or something else switches it off.</summary>
+    public static bool SetMultiMode(bool on) => Try("AutoRetainer multi mode " + on, () =>
     {
-        Services.PluginInterface.GetIpcSubscriber<bool, object>("AutoRetainer.SetMultiModeEnabled").InvokeAction(false);
+        Services.PluginInterface.GetIpcSubscriber<bool, object>("AutoRetainer.SetMultiModeEnabled").InvokeAction(on);
         return true;
     });
     public static void AutoRetainerAbort() => Do("AutoRetainer.PluginState.AbortAllTasks");

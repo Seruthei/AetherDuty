@@ -20,6 +20,7 @@ internal static class Storage
     private static readonly HashSet<uint> refused = [];
     private static bool gaveUp, dresserDone;
 
+    public static bool GaveUp => gaveUp || refused.Count > 0;
     public static void Start()
     {
         gaveUp = dresserDone = false;

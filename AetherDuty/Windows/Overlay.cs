@@ -41,7 +41,7 @@ public sealed class Overlay : Window
             if (Widgets.IconButton("##open", FontAwesomeIcon.Expand, "Open AetherDuty")) main.IsOpen = true;
             return;
         }
-        Widgets.Colored(Widgets.Fit(session.Current?.Name ?? "AetherDuty", width - Theme.Px(80)), Theme.Text);
+        Widgets.Colored(Widgets.Fit(session.Current?.Name ?? (session.Doing.Length > 0 ? session.Doing : "AetherDuty"), width - Theme.Px(80)), Theme.Text);
         var time = session.Elapsed.Elapsed.ToString(@"h\:mm\:ss");
         ImGui.SameLine(ImGui.GetCursorPosX() + width - ImGui.CalcTextSize(time).X);
         Widgets.Colored(time, Theme.TextFaint);
@@ -83,6 +83,6 @@ public sealed class Overlay : Window
         }
         ImGui.SameLine();
         if (Widgets.Button("Stop", ButtonKind.Danger, small: small, icon: FontAwesomeIcon.Stop)) s.Stop();
-        Widgets.Tip(s.Testing ? "Stops trying the route." : "Ends the runs now. Press Start inside the duty to carry on there.");
+        Widgets.Tip(s.Doing.Length > 0 ? "Stops this." : s.Testing ? "Stops trying the route." : "Ends the runs now. Press Start inside the duty to carry on there.");
     }
 }

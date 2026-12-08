@@ -22,6 +22,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly WorldRoute world;
     private readonly RouteUpdates updates;
     private readonly IDalamudPluginInterface pi;
+    private readonly PluginCalls calls;
 
     public Plugin(IDalamudPluginInterface pi)
     {
@@ -51,9 +52,14 @@ public sealed class Plugin : IDalamudPlugin
 
         Services.Commands.AddHandler(Cmd, new CommandInfo(OnCommand)
         {
-            HelpMessage = "Open AetherDuty. '/aetherduty start' starts or resumes, '/aetherduty pause' pauses or resumes, '/aetherduty stop' stops right away, '/aetherduty finish' stops after the current run, '/aetherduty report' reports a problem.",
+            HelpMessage = "Open AetherDuty. '/aetherduty start' starts or resumes, '/aetherduty pause' pauses or resumes, '/aetherduty stop' stops right away, '/aetherduty finish' stops after the current run, '/aetherduty report' reports a problem, '/aetherduty help' lists the rest.",
         });
         Services.Commands.AddHandler(CmdShort, new CommandInfo(OnCommand) { ShowInHelp = false });
+        // For other plugins that need the character between two runs.
+        pi.GetIpcProvider<bool>("AetherDuty.IsRunning").RegisterFunc(() => session.Running && !session.Paused && !session.Testing);
+        pi.GetIpcProvider<string, bool>("AetherDuty.Break").RegisterFunc(session.AskForBreak);
+        pi.GetIpcProvider<object>("AetherDuty.EndBreak").RegisterAction(session.EndBreak);
+        calls = new PluginCalls(pi, cfg, session, catalog);
         Services.Framework.Update += OnUpdate;
         pi.UiBuilder.Draw += world.Draw;
         pi.UiBuilder.Draw += windows.Draw;
@@ -67,7 +73,7 @@ public sealed class Plugin : IDalamudPlugin
     {
         Privacy.Tick();
         session.Tick();
-        if (session.Running || main.IsOpen) session.Goals.Tick(counting: session.Running && !session.Testing);
+        if (session.Running || main.IsOpen) session.Goals.Tick(counting: session.Running && !session.Testing && !session.OnBreak);
         recorder.Tick(session.Running);
         editor.Tick();
         updates.Tick(session.Running);
@@ -75,7 +81,20 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OnCommand(string _, string args)
     {
-        switch (args.Trim().ToLowerInvariant())
+        args = args.Trim();
+        if (args.StartsWith("profile ", StringComparison.OrdinalIgnoreCase))
+        {
+            var name = args[8..].Trim();
+            if (session.Load(name) is { } why) Services.Chat.PrintError("[AetherDuty] " + why);
+            else Services.Chat.Print($"[AetherDuty] Switched to \"{name}\"");
+            return;
+        }
+        if (Cleanup.Chores.Find(args) is { } chore)
+        {
+            if (session.Do(chore) is { } why) Services.Chat.PrintError($"[AetherDuty] {chore.Name}: {why}");
+            return;
+        }
+        switch (args.ToLowerInvariant())
         {
             case "start": session.Start(); break;
             case "pause": if (session.Paused) session.Resume(); else session.Hold(); break;
@@ -83,12 +102,22 @@ public sealed class Plugin : IDalamudPlugin
             case "stop": session.Stop(); break;
             case "report" or "bug" or "log": main.OpenReport(); break;
             case "finish": session.StopAfterRun = session.Running; break;
-            default: main.Toggle(); break;
+            case "": main.Toggle(); break;
+            case "help":
+                Services.Chat.Print("[AetherDuty] After /aed: start, pause, resume, stop, finish, report, or profile and its name");
+                Services.Chat.Print("[AetherDuty] To do one thing now: " + string.Join(", ", System.Linq.Enumerable.Select(Cleanup.Chores.Tasks, c => c.Key)));
+                Services.Chat.Print("[AetherDuty] To go somewhere: " + string.Join(", ", System.Linq.Enumerable.Select(Cleanup.Chores.Trips, c => c.Key)));
+                break;
+            default: Services.Chat.PrintError("[AetherDuty] There's no such command. Type /aed help to see them all"); break;
         }
     }
 
     public void Dispose()
     {
+        calls.Dispose();
+        pi.GetIpcProvider<bool>("AetherDuty.IsRunning").UnregisterFunc();
+        pi.GetIpcProvider<string, bool>("AetherDuty.Break").UnregisterFunc();
+        pi.GetIpcProvider<object>("AetherDuty.EndBreak").UnregisterAction();
         Services.Framework.Update -= OnUpdate;
         pi.UiBuilder.Draw -= world.Draw;
         pi.UiBuilder.Draw -= windows.Draw;

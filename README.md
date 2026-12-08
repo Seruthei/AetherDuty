@@ -17,7 +17,8 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
   - Wrath Combo or Rotation Solver: attacks instead of BossMod
   - Lifestream: travels to your Grand Company, inns and houses, and between characters
   - AutoRetainer: looks after your retainers and other characters
-  - Gearsetter: knows which gear is an upgrade, so it can be kept
+  - Gearsetter: knows which gear is an upgrade, so it can be kept or put on
+  - Stylist: chooses your best gear instead of the game
   - GlamourLog: stores gear in the glamour dresser
   - Knightshopper: buys what's on your list there between runs
 
@@ -39,7 +40,7 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
 - **Ways in:** Duty Support, Trust, Squadron, unsynced, variant dungeons, Hall of the Novice, Beastmaster's Crucible and the
   Duty Finder. The Duty Finder can match you with other players, who may notice automated play.
 - **The Crucible:** choose the degree and the team, or leave both as you set them in the game. It picks who fights, rests, shops
-  with the board's tokens and uses items. It never erases a suspended board.
+  with the board's tokens and uses items. It can also bring your lowest ranks along to level them. It never erases a suspended board.
 - **Pausing:** take over whenever you like. Resume carries on from where you're standing. If it gets stuck, it pauses and
   says why.
 - **Loot:** drops for each boss and coffer, with chances where they're known. Keep an item, or stop after a number of them.
@@ -47,6 +48,7 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
   roll. If you use LazyLoot, turn off its automatic rolling first.
 - **Between runs:** best gear, repairs, materia, food, potions, desynthesis, Expert Delivery, and your own chat commands. It can
   also open gear coffers, learn new cards, minions and music, sell spare cards, and discard items you put on a list.
+- **Right now:** do most of those things one at a time, or travel to an inn, a house or your Grand Company, with a button or a command.
 - **Storing gear:** in the armoire or the glamour dresser. GlamourLog chooses what goes in the dresser, so your keep list doesn't
   apply there.
 - **Retainers and other characters:** lets AutoRetainer look after them between runs, then carries on.
@@ -56,6 +58,10 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
 - **Route builder:** records a route while you play a duty yourself. Edit it, try it out, or share it.
 - **Stopping:** after a number of runs, at a loot goal, level or item level, when rested EXP or bag space runs out, or once you have
   every unlock from a duty, every piece stored, or the Blue Mage spells you picked.
+- **When it's done:** play a sound, log out, close the game, shut down the PC, or hand over to AutoRetainer.
+- **Profiles:** save your settings under a name and switch between them. The items you keep stay safe in all of them.
+- **Other plugins:** can start and stop runs, do a chore, change settings, or ask for a break between runs. The calls are listed in
+  [PluginCalls.cs](AetherDuty/PluginCalls.cs) and [Plugin.cs](AetherDuty/Plugin.cs).
 
 ## Something went wrong?
 
@@ -83,6 +89,16 @@ that when you press it.
 | `/aetherduty finish` | Stops after the current run |
 | `/aetherduty stop` | Stops right away |
 | `/aetherduty report` | Reports a problem |
+| `/aetherduty profile <name>` | Switches to a profile |
+| `/aetherduty help` | Lists all commands |
+
+These do one thing right away, following your settings under **Between runs**:
+
+- `gear`, `repair`, `materia`, `retainers`, `shop`, `learn`, `open`, `store`
+- `desynth`, `turnin`, `cards`, `discard`: these get rid of items for good, and **typing them doesn't ask first**. The buttons do.
+- `inn`, `home`, `shared`, `fc`, `apartment`, `barracks`, `gc`: travels there
+
+For example, `/aed repair` or `/aed inn`.
 
 ## Build it yourself (Windows)
 

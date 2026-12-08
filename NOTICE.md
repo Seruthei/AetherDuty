@@ -11,7 +11,9 @@ Source: https://github.com/erdelf/AutoDuty
 The signature used to find the game's function for entering Hall of the Novice in `AetherDuty/Duty/Entrance.cs` was also found
 through AutoDuty. So was what the windows of the Crucible of the Unbroken expect (`AetherDuty/Duty/Crucible.cs`), and how three fights in
 The Merchant's Tale go (`AetherDuty/Duty/PathRunner.cs`). The signature for using items in the Crucible (`AetherDuty/Duty/CrucibleItems.cs`)
-and how to ask Knightshopper to buy something (`AetherDuty/Game/Ipc.cs`) were found through it too.
+and how to ask Knightshopper to buy something (`AetherDuty/Game/Ipc.cs`) were found through it too. So were how to ask Stylist for
+your best gear (`AetherDuty/Game/Ipc.cs`), the command for AutoRetainer's night mode (`AetherDuty/Session.cs`) and where the
+bestiary shows a familiar's rank (`AetherDuty/Duty/Crucible.cs`).
 
 ## BossMod
 

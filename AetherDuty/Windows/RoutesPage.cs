@@ -152,7 +152,7 @@ public sealed class RoutesPage(Configuration cfg, Catalog catalog, Session sessi
             if (Widgets.Button("Record", ButtonKind.Primary, icon: FontAwesomeIcon.Circle, enabled: recorder.CanStart && !session.Running)) { recorder.Start(); }
             Widgets.Tip(!inside ? "Go into the duty to record." : editor.Selected >= 0 ? $"Adds what you do after step {editor.Selected + 1}." : "Adds what you do to the end of the route.");
             ImGui.SameLine();
-            if (session.Testing) { if (Widgets.Button("Stop trying", ButtonKind.Danger, icon: FontAwesomeIcon.Stop)) session.Stop(); }
+            if (session.TryingRoute) { if (Widgets.Button("Stop trying", ButtonKind.Danger, icon: FontAwesomeIcon.Stop)) session.Stop(); }
             else if (Widgets.Button("Try from where I am", icon: FontAwesomeIcon.Play, enabled: inside && !session.Running && editor.Steps.Count > 0)) Try(-1, int.MaxValue);
             Widgets.Tip("Runs this route in the duty you're in. It stays inside at the end, and nothing is desynthesized or turned in.");
         }
@@ -247,7 +247,7 @@ public sealed class RoutesPage(Configuration cfg, Catalog catalog, Session sessi
         // Follow along while recording or trying the route out.
         if (recorder.On && editor.Steps.Count != shownCount) scrollTo = editor.Selected >= 0 ? editor.Selected : editor.Steps.Count - 1;
         shownCount = editor.Steps.Count;
-        int now = session.Testing ? session.Runner?.Index ?? -1 : -1;
+        int now = session.TryingRoute ? session.Runner?.Index ?? -1 : -1;
         Widgets.BeginCard(width);
         for (int i = 0; i < editor.Steps.Count; i++)
         {

@@ -78,9 +78,10 @@ internal static class Travel
     };
 
     /// <summary>After a duty the game puts you back where you were, so this usually only has to travel once.</summary>
-    public static async Task To(WaitPlace p, CancellationToken ct)
+    /// <param name="exactly">Go even when you're in some other house.</param>
+    public static async Task To(WaitPlace p, CancellationToken ct, bool exactly = false)
     {
-        if (At(p)) return;
+        if (At(p) && !(exactly && p is not (WaitPlace.Inn or WaitPlace.Barracks))) return;
         if (p == WaitPlace.Barracks) { await Duty.Squadron.ToBarracks(ct); return; }
         for (int i = 0; i < 3; i++)
         {
@@ -102,6 +103,26 @@ internal static class Travel
         }
         throw new RunStopped("Lifestream didn't get to where you wait");
     }
+
+    /// <summary>The aetheryte to take to a place, or 0 when there's none you can use.</summary>
+    public static uint AetheryteIn(uint territory)
+    {
+        foreach (var a in Services.Data.GetExcelSheet<Lumina.Excel.Sheets.Aetheryte>())
+            if (a.IsAetheryte && a.Territory.RowId == territory && CanTeleport(a.RowId)) return a.RowId;
+        return 0;
+    }
+
+    public static async Task ToSpot(Spot s, float near, string what, CancellationToken ct)
+    {
+        if (Services.ClientState.TerritoryType != s.Territory)
+        {
+            if (AetheryteIn(s.Territory) is not (> 0 and var a)) throw new RunStopped($"There's no aetheryte to get to {what}");
+            await Teleport(a, s.Territory, $"Didn't get to {what}", ct);
+        }
+        await WalkTo(s.Position, near, $"Couldn't reach {what}", ct);
+    }
+
+    public static string PlaceName(uint territory) => Services.Data.GetExcelSheet<Lumina.Excel.Sheets.TerritoryType>().GetRowOrDefault(territory)?.PlaceName.ValueNullable?.Name.ExtractText() ?? "";
 
     public static async Task WalkTo(Vector3 to, float near, string orElse, CancellationToken ct)
     {

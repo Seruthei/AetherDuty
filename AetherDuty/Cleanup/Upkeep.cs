@@ -18,7 +18,7 @@ namespace AetherDuty.Cleanup;
 /// <summary>Getting ready for a run: gear, repairs, materia and food.</summary>
 internal static class Upkeep
 {
-    private const uint HighQuality = 1_000_000, Meal = 46, WellFed = 48;
+    private const uint HighQuality = 1_000_000, Meal = 46, WellFed = 48, MenderTalk = 720915;
 
     // Menders in the Grand Company cities: territory, object ID and where they stand.
     private static readonly Dictionary<byte, (uint Territory, uint Npc, Vector3 At)> Menders = new()
@@ -49,7 +49,9 @@ internal static class Upkeep
     /// <summary>Why the chosen upkeep can't work, or null.</summary>
     public static unsafe string? Problem(Configuration cfg)
     {
+        if (cfg.EquipBest && GearProblem(cfg) is { } gear) return gear;
         if (cfg.Repair != RepairMode.Mender) return null;
+        if (cfg.Mender is { } m) return Services.ClientState.TerritoryType == m.Territory || Travel.AetheryteIn(m.Territory) != 0 ? null : "There's no aetheryte to get to the mender you picked";
         if (!Menders.ContainsKey(PlayerState.Instance()->GrandCompany)) return "Repairs at a mender need a Grand Company, since AetherDuty uses the mender in its city";
         return Ipc.LifestreamInstalled ? null : "Repairs at a mender need the Lifestream plugin to get there";
     }
@@ -61,25 +63,74 @@ internal static class Upkeep
     {
         await Wait.Must(() => GameUi.Ready && !GameUi.InCombat, 60_000, "Your character is busy", ct);
         status("Putting on your best gear");
-        if (!AskForBest()) return;
-        await Wait.For(() => !Asking(), 5000, ct);
-        await Wait.Ms(300, ct);
-        PutOn();
-        await Wait.Ms(1500, ct);
+        if (cfg.GearFrom == GearSource.Stylist)
+        {
+            if (!Ipc.StylistEquip()) { RunLog.Add("Stylist couldn't be asked for gear", LogKind.Warning); return; }
+            await Wait.For(() => Ipc.StylistBusy, 1000, ct);
+            if (!await Wait.For(() => !Ipc.StylistBusy, 20_000, ct)) RunLog.Add("Stylist didn't finish in 20 seconds", LogKind.Warning);
+            await Wait.Ms(500, ct);
+            return;
+        }
+        if (cfg.GearFrom == GearSource.Gearsetter) await FromGearsetter(ct);
+        else
+        {
+            if (!AskForBest()) return;
+            await Wait.For(() => !Asking(), 5000, ct);
+            await Wait.Ms(300, ct);
+            PutOn();
+            await Wait.Ms(1500, ct);
+        }
         if (cfg.SaveGearset) Save();
         await Wait.Ms(300, ct);
     }
+
+    public static string? GearProblem(Configuration cfg) => cfg.GearFrom switch
+    {
+        GearSource.Gearsetter when !Ipc.GearsetterInstalled => "Best gear from Gearsetter needs that plugin; pick another under Between runs",
+        GearSource.Stylist when !Ipc.StylistInstalled => "Best gear from Stylist needs that plugin; pick another under Between runs",
+        _ => null,
+    };
+
+    private static async Task FromGearsetter(CancellationToken ct)
+    {
+        if (CurrentSet() is not { } set) { RunLog.Add("Gearsetter needs a gear set for your job, so your gear stays as it is", LogKind.Warning); return; }
+        if (Ipc.GearFor(set) is not { } all) { RunLog.Add("Gearsetter couldn't be asked for gear", LogKind.Warning); return; }
+        foreach (var (item, bag, slot, to) in all)
+        {
+            // Without a place it's already worn, and only the gear set doesn't know yet.
+            if (bag is not { } b || slot is not { } n || b == InventoryType.EquippedItems || !HasItem(b, n, item)) continue;
+            await Wait.For(() => GameUi.Ready, 5000, ct);
+            MoveOn(b, n, (int)to);
+            bool on = await Wait.For(() => HasItem(InventoryType.EquippedItems, (int)to, item), 3000, ct);
+            RunLog.Add(on ? $"Put on {Inventory.Name(item)}" : $"Couldn't put on {Inventory.Name(item)}", on ? LogKind.Detail : LogKind.Warning);
+            await Wait.Ms(300, ct);
+        }
+    }
+
+    private static unsafe bool HasItem(InventoryType bag, int slot, uint item)
+    {
+        var s = Inventory.Slot(bag, slot);
+        return s != null && s->ItemId == item;
+    }
+
+    private static unsafe void MoveOn(InventoryType bag, int slot, int to) =>
+        InventoryManager.Instance()->MoveItemSlot(bag, (ushort)slot, InventoryType.EquippedItems, (ushort)to, true);
 
     private static unsafe bool AskForBest() => RecommendEquipModule.Instance()->SetupForClassJob((byte)Services.PlayerState.ClassJob.RowId);
     private static unsafe bool Asking() => RecommendEquipModule.Instance()->IsUpdating;
     private static unsafe void PutOn() => RecommendEquipModule.Instance()->EquipRecommendedGear();
 
-    private static unsafe void Save()
+    /// <summary>The gear set you're using, if it's for the job you're on.</summary>
+    private static unsafe byte? CurrentSet()
     {
         var m = RaptureGearsetModule.Instance();
         int i = m->CurrentGearsetIndex;
-        // Only the set for the job you're on.
-        if (i >= 0 && m->IsValidGearset(i) && m->GetGearset(i)->ClassJob == Services.PlayerState.ClassJob.RowId) m->UpdateGearset(i);
+        return i >= 0 && m->IsValidGearset(i) && m->GetGearset(i)->ClassJob == Services.PlayerState.ClassJob.RowId ? (byte)i : null;
+    }
+
+    private static unsafe void Save()
+    {
+        if (CurrentSet() is { } i) RaptureGearsetModule.Instance()->UpdateGearset(i);
     }
 
     // ---------------- repairs ----------------
@@ -100,7 +151,7 @@ internal static class Upkeep
     /// <summary>How worn the worst piece is, in percent.</summary>
     public static int LowestCondition() => Worn().Select(w => w.Condition / 300).DefaultIfEmpty(100).Min();
 
-    private static async Task Repair(Configuration cfg, Action<string> status, CancellationToken ct)
+    public static async Task Repair(Configuration cfg, Action<string> status, CancellationToken ct)
     {
         int before = LowestCondition();
         status($"Repairing your gear ({before}%)");
@@ -110,7 +161,7 @@ internal static class Upkeep
             await Wait.For(() => LowestCondition() > before, 8000, ct);
             await Wait.For(() => !Services.Condition[ConditionFlag.Occupied39], 10_000, ct);
         }
-        else await VisitMender(status, ct);
+        else await VisitMender(cfg, status, ct);
 
         if (LowestCondition() > before) return;
         var why = cfg.Repair == RepairMode.Myself ? "Couldn't repair your gear. Check that you have dark matter and a high enough crafter" : "The mender didn't repair your gear. Check that you have enough gil";
@@ -120,12 +171,25 @@ internal static class Upkeep
 
     private static unsafe void RepairWorn() => RepairManager.Instance()->RepairEquipped(false);
 
-    private static async Task VisitMender(Action<string> status, CancellationToken ct)
+    /// <summary>Whether an NPC repairs gear: the same menu entry as at the Grand Company's.</summary>
+    public static bool IsMender(uint npc) => Services.Data.GetExcelSheet<ENpcBase>().GetRowOrDefault(npc) is { } b && b.ENpcData.Any(d => d.RowId == MenderTalk);
+
+    private static async Task VisitMender(Configuration cfg, Action<string> status, CancellationToken ct)
     {
-        if (!Menders.TryGetValue(Company(), out var m)) return;
-        status("Going to the mender");
-        if (Services.ClientState.TerritoryType != m.Territory) await Travel.ToGrandCompany(ct);
-        await Travel.WalkTo(m.At, 3, "Couldn't reach the mender", ct);
+        (uint Territory, uint Npc, Vector3 At) m;
+        if (cfg.Mender is { } mine)
+        {
+            m = (mine.Territory, mine.Id, mine.Position);
+            status("Going to the mender");
+            await Travel.ToSpot(mine, 3, "the mender you picked", ct);
+        }
+        else
+        {
+            if (!Menders.TryGetValue(Company(), out m)) return;
+            status("Going to the mender");
+            if (Services.ClientState.TerritoryType != m.Territory) await Travel.ToGrandCompany(ct);
+            await Travel.WalkTo(m.At, 3, "Couldn't reach the mender", ct);
+        }
 
         long nextTry = 0;
         await Wait.Must(() =>
@@ -133,7 +197,7 @@ internal static class Upkeep
             if (GameUi.IsReady("Repair")) return true;
             if (Pause.Now < nextTry) return false;
             nextTry = Pause.Now + 800;
-            if (GameUi.ClickTalk() || GameUi.SelectString(MenuText())) return false;
+            if (GameUi.ClickTalk() || GameUi.SelectString(MenuText()) || GameUi.SelectIconString(MenuText())) return false;
             if (GameUi.Ready && GameUi.Find(m.Npc) is { } o) GameUi.Interact(o);
             return false;
         }, 20_000, "The mender's window didn't open", ct);
@@ -149,14 +213,14 @@ internal static class Upkeep
 
     private static unsafe byte Company() => PlayerState.Instance()->GrandCompany;
     private static unsafe void RepairAll() => new AddonMaster.Repair(GameUi.Get("Repair")).RepairAll();
-    private static string MenuText() => Services.Data.GetExcelSheet<CustomTalk>().GetRowOrDefault(720915)?.MainOption.ExtractText() ?? "";
+    private static string MenuText() => Services.Data.GetExcelSheet<CustomTalk>().GetRowOrDefault(MenderTalk)?.MainOption.ExtractText() ?? "";
 
     // ---------------- materia ----------------
 
-    private static int ReadyForMateria() => Worn().Count(w => w.Spiritbond >= 10_000);
+    public static int ReadyForMateria() => Worn().Count(w => w.Spiritbond >= 10_000);
 
     /// <summary>The same steps as AetherTweaks' Auto Materia Extraction: open the window, press the first ready item, confirm.</summary>
-    private static async Task Extract(Action<string> status, CancellationToken ct)
+    public static async Task Extract(Action<string> status, CancellationToken ct)
     {
         status("Extracting materia");
         int tries = 0, left = ReadyForMateria();

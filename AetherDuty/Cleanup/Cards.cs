@@ -20,6 +20,7 @@ internal static class Cards
     private static readonly Vector3 At = new(-56.1f, 1.6f, 16.6f);
     private static bool gaveUp;
 
+    public static bool GaveUp => gaveUp;
     public static void Start() => gaveUp = false;
 
     public static string? Problem(Configuration cfg) => !cfg.SellCards ? null

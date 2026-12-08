@@ -27,22 +27,23 @@ internal static class Belongings
     public static bool CanLearn(uint id, LearnMode mode) =>
         mode != LearnMode.Off && Row(id) is { } i && (mode == LearnMode.All || i.IsUntradable) && Roller.Known(id) == false;
 
-    public static Task Learn(Configuration cfg, Protection protection, Action<string> status, CancellationToken ct) =>
-        cfg.Learn == LearnMode.Off ? Task.CompletedTask : UseAll(id => CanLearn(id, cfg.Learn), "Learning", 1, cfg, protection, status, ct);
+    public static Task<int> Learn(Configuration cfg, Protection protection, Action<string> status, CancellationToken ct) =>
+        cfg.Learn == LearnMode.Off ? Task.FromResult(0) : UseAll(id => CanLearn(id, cfg.Learn), "Learning", 1, cfg, protection, status, ct);
 
-    public static Task Open(Configuration cfg, Protection protection, Action<string> status, CancellationToken ct) =>
-        !cfg.OpenCoffers ? Task.CompletedTask : UseAll(id => Row(id) is { } i && IsCoffer(i), "Opening", 6, cfg, protection, status, ct);
+    public static Task<int> Open(Configuration cfg, Protection protection, Action<string> status, CancellationToken ct) =>
+        !cfg.OpenCoffers ? Task.FromResult(0) : UseAll(id => Row(id) is { } i && IsCoffer(i), "Opening", 6, cfg, protection, status, ct);
 
     /// <summary>Uses what these runs added. What you had before, and what you keep, isn't touched.</summary>
-    private static async Task UseAll(Func<uint, bool> fits, string doing, int slots, Configuration cfg, Protection protection, Action<string> status, CancellationToken ct)
+    private static async Task<int> UseAll(Func<uint, bool> fits, string doing, int slots, Configuration cfg, Protection protection, Action<string> status, CancellationToken ct)
     {
+        int done = 0;
         var failed = new HashSet<uint>();
         while (true)
         {
             await Wait.Must(() => GameUi.Ready && !GameUi.InCombat, 60_000, "Your character is busy", ct);
             var next = Inventory.InBags().FirstOrDefault(b => !failed.Contains(b.ItemId) && !cfg.IsKept(b.ItemId) && fits(b.ItemId) && protection.Added(b.ItemId) > 0);
-            if (next.ItemId == 0) return;
-            if (Inventory.FreeSlots() < slots) { RunLog.Add($"Not enough free bag slots for {Inventory.Name(next.ItemId)}", LogKind.Warning); return; }
+            if (next.ItemId == 0) return done;
+            if (Inventory.FreeSlots() < slots) { RunLog.Add($"Not enough free bag slots for {Inventory.Name(next.ItemId)}", LogKind.Warning); return done; }
             status($"{doing} {Inventory.Name(next.ItemId)}");
             int before = Inventory.Counts().GetValueOrDefault(next.ItemId);
             Upkeep.UseItem(next.ItemId);
@@ -51,6 +52,7 @@ internal static class Belongings
                 RunLog.Add($"Couldn't use {Inventory.Name(next.ItemId)}, so it stays in your bags", LogKind.Warning);
                 failed.Add(next.ItemId);
             }
+            else done++;
             await Wait.Ms(800, ct);
         }
     }

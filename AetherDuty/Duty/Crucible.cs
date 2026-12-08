@@ -79,7 +79,16 @@ internal static class Crucible
         if (cfg.CrucibleTeam != CrucibleTeam.AsSet)
         {
             status("Putting your Crucible team together");
-            await Assemble(TeamSize(d.Id), cfg.CrucibleTeam == CrucibleTeam.Picks ? cfg.CrucibleFamiliars : null, ct);
+            int size = TeamSize(d.Id);
+            if (cfg.CrucibleTeam == CrucibleTeam.Lowest)
+            {
+                await ReadRanks(board, size, status, ct);
+                var who = ToLevel(ranks, Math.Max(3, size - cfg.CrucibleEmpty), cfg.CrucibleStrong);
+                if (who.Count == 0) throw new RunStopped("Couldn't read which familiars you have. Choose another team for the Crucible");
+                status("Putting your Crucible team together");
+                await Assemble(who.Count, who, ct);
+            }
+            else await Assemble(size, cfg.CrucibleTeam == CrucibleTeam.Picks ? cfg.CrucibleFamiliars : null, ct);
         }
         if (CrucibleBoard.Team().Count == 0) throw new RunStopped("Your Crucible team is empty. Put one together at Lauda first");
         if (cfg.CrucibleDegree >= 0 && DegreesUnlocked)
@@ -124,65 +133,152 @@ internal static class Crucible
         }
     }
 
+    // ---------------- leveling ----------------
+
+    /// <summary>Familiars' ranks, for one character and board, since a board can cap them. 0 when it couldn't be read.</summary>
+    private static Dictionary<uint, int> ranks = [];
+    private static (ulong Character, int Board) ranksOf;
+
+    /// <summary>The strongest few to win the fights, then the lowest ranks. The first ones in the bestiary go first when they're equal.</summary>
+    public static HashSet<uint> ToLevel(Dictionary<uint, int> ranks, int size, int strong)
+    {
+        var res = ranks.Where(r => r.Value > 0).OrderByDescending(r => r.Value).ThenBy(r => r.Key).Take(Math.Min(strong, size)).Select(r => r.Key).ToHashSet();
+        foreach (var r in ranks.OrderBy(r => r.Value).ThenBy(r => r.Key))
+            if (res.Count < size) res.Add(r.Key);
+        return res;
+    }
+
+    private static void NoteTeam()
+    {
+        foreach (var f in CrucibleBoard.Team()) if (f.Number != 0) ranks[f.Number] = f.Rank;
+    }
+
+    /// <summary>
+    /// Only the team's ranks are always on show. The others are read once by pointing at them in the bestiary, or if that
+    /// shows nothing, by taking them into the team for a moment. After that only the team can have changed.
+    /// </summary>
+    private static async Task ReadRanks(int board, int size, Action<string> status, CancellationToken ct)
+    {
+        if (ranksOf != (Services.PlayerState.ContentId, board)) (ranks, ranksOf) = ([], (Services.PlayerState.ContentId, board));
+        NoteTeam();
+        status("Reading your familiars' ranks");
+        await OpenBook(ct);
+        bool pointing = true;
+        int failed = 0;
+        for (uint left = Bestiary().Pages; left > 0; left--)
+        {
+            foreach (var (slot, number) in Bestiary().Caught)
+            {
+                if (ranks.GetValueOrDefault(number) > 0) continue;
+                ranks[number] = 0;
+                if (pointing)
+                {
+                    GameUi.Fire(Book, 5, slot);
+                    if (await Wait.For(() => Detail() is var d && d.Number == number && d.Rank > 0, 1200, ct)) { ranks[number] = Detail().Rank; continue; }
+                    pointing = false;
+                    RunLog.Add("Crucible: pointing at a familiar doesn't show its rank, so each one joins the team for a moment", LogKind.Detail);
+                }
+                if (failed >= 3) continue;
+                if (CrucibleBoard.Team() is { } team && team.Count >= size) await TakeOut(team[^1], ct);
+                if (await Add(slot, number, ct)) NoteTeam(); else failed++;
+            }
+            if (left == 1 || !await NextPage(ct)) break;
+        }
+        await CloseBook(ct);
+        RunLog.Add($"Crucible: {ranks.Count(r => r.Value > 0)} of {ranks.Count} familiars' ranks are known", LogKind.Detail);
+    }
+
+    private static unsafe (uint Number, int Rank) Detail()
+    {
+        if (!GameUi.IsReady(Book) || GameUi.Get(Book)->AtkValuesCount <= 273) return (0, 0);
+        var w = new ReaderXBMMonsterNotebook(GameUi.Get(Book));
+        return (w.CurrentNumber, w.CurrentRank);
+    }
+
+    // ---------------- the team ----------------
+
+    private const string Party = "XBMPetParty", Book = "XBMMonsterNotebook", Filter = "XBMMonsterNotebookFilterSetting";
+
+    private static async Task TakeOut(CrucibleBoard.Familiar f, CancellationToken ct)
+    {
+        int before = CrucibleBoard.Team().Count;
+        GameUi.Fire(Party, 2, f.Index);
+        bool gone = await Wait.For(() => GameUi.IsReady("ContextMenu"), 2000, ct);
+        if (gone)
+        {
+            await Wait.Ms(200, ct);
+            GameUi.Fire("ContextMenu", 0, 0, 0);
+            gone = await Wait.For(() => CrucibleBoard.Team().Count < before, 3000, ct);
+        }
+        if (!gone) throw new RunStopped($"Couldn't take {f.Name} out of your Crucible team");
+        RunLog.Add($"Crucible: took {f.Name} out of the team", LogKind.Detail);
+        await Wait.Ms(300, ct);
+    }
+
+    private static async Task<bool> Add(int slot, uint number, CancellationToken ct)
+    {
+        var name = Everyone.Find(e => e.Number == number).Name;
+        GameUi.Fire(Book, 5, slot);
+        GameUi.Press(Book, FFXIVClientStructs.FFXIV.Component.GUI.AtkEventType.MouseDown, (uint)(4 + slot));
+        bool added = await Wait.For(() => CrucibleBoard.Team().Exists(f => f.Number == number), 2000, ct);
+        RunLog.Add(added ? $"Crucible: {name} joins the team" : $"Crucible: couldn't add {name} to the team", added ? LogKind.Detail : LogKind.Warning);
+        await Wait.Ms(300, ct);
+        return added;
+    }
+
+    private static async Task OpenBook(CancellationToken ct)
+    {
+        if (!GameUi.IsReady(Book)) GameUi.Fire(Party, 5);
+        await Wait.Must(() => GameUi.IsReady(Book), 5000, "Couldn't open the bestiary", ct);
+        await Wait.Ms(700, ct);
+        if (!Bestiary().Filtered) return;
+        GameUi.Fire(Book, 2);
+        await Wait.Must(() => GameUi.IsReady(Filter), 3000, "Couldn't clear the bestiary's filter", ct);
+        await Wait.Ms(300, ct);
+        GameUi.Fire(Filter, 0u, "", 0u, 0u, 0u);
+        await Wait.Must(() => !Bestiary().Filtered, 3000, "Couldn't clear the bestiary's filter", ct);
+        await Wait.Ms(500, ct);
+    }
+
+    private static async Task<bool> NextPage(CancellationToken ct)
+    {
+        uint page = Bestiary().Page, pages = Bestiary().Pages;
+        if (pages < 2) return false;
+        GameUi.Fire(Book, 3, (page + 1) % pages);
+        if (!await Wait.For(() => Bestiary().Page != page, 3000, ct)) return false;
+        await Wait.Ms(400, ct);
+        return true;
+    }
+
+    private static async Task CloseBook(CancellationToken ct)
+    {
+        GameUi.Fire(Book, 0);
+        await Wait.For(() => !GameUi.IsReady(Book), 3000, ct);
+        await Wait.Ms(300, ct);
+    }
+
     /// <summary>Changes the team in the game. Nobody is added twice, and every change is checked before the next.</summary>
     /// <param name="only">Take exactly these, as far as they fit. Null keeps the team and fills it with anyone you've caught.</param>
     private static async Task Assemble(int size, HashSet<uint>? only, CancellationToken ct)
     {
-        const string party = "XBMPetParty", book = "XBMMonsterNotebook", filter = "XBMMonsterNotebookFilterSetting";
-        if (CrucibleBoard.Team().Exists(f => f.Number == 0)) throw new RunStopped("Couldn't tell who is in your Crucible team. Set the team to \"As set in the game\" and put it together at Lauda");
-        while (only != null && CrucibleBoard.Team() is var team && team.Find(f => !only.Contains(f.Number)) is { } out_)
-        {
-            GameUi.Fire(party, 2, out_.Index);
-            bool gone = await Wait.For(() => GameUi.IsReady("ContextMenu"), 2000, ct);
-            if (gone)
-            {
-                await Wait.Ms(200, ct);
-                GameUi.Fire("ContextMenu", 0, 0, 0);
-                gone = await Wait.For(() => CrucibleBoard.Team().Count < team.Count, 3000, ct);
-            }
-            if (!gone) throw new RunStopped($"Couldn't take {out_.Name} out of your Crucible team");
-            RunLog.Add($"Crucible: took {out_.Name} out of the team", LogKind.Detail);
-            await Wait.Ms(300, ct);
-        }
+        if (CrucibleBoard.Team().Exists(f => f.Number == 0)) throw new RunStopped("Couldn't tell who is in your Crucible team. Set the team to \"As set\" and put it together at Lauda");
+        while (only != null && CrucibleBoard.Team().Find(f => !only.Contains(f.Number)) is { } other) await TakeOut(other, ct);
         bool Wanted(uint number) => (only == null || only.Contains(number)) && !CrucibleBoard.Team().Exists(f => f.Number == number);
         bool Done() => CrucibleBoard.Team().Count >= size || !Everyone.Exists(e => Wanted(e.Number));
         if (Done()) return;
 
-        if (!GameUi.IsReady(book)) GameUi.Fire(party, 5);
-        await Wait.Must(() => GameUi.IsReady(book), 5000, "Couldn't open the bestiary", ct);
-        await Wait.Ms(700, ct);
-        if (Bestiary().Filtered)
-        {
-            GameUi.Fire(book, 2);
-            await Wait.Must(() => GameUi.IsReady(filter), 3000, "Couldn't clear the bestiary's filter", ct);
-            await Wait.Ms(300, ct);
-            GameUi.Fire(filter, 0u, "", 0u, 0u, 0u);
-            await Wait.Must(() => !Bestiary().Filtered, 3000, "Couldn't clear the bestiary's filter", ct);
-            await Wait.Ms(500, ct);
-        }
+        await OpenBook(ct);
         int refused = 0;
         for (uint left = Bestiary().Pages; left > 0 && !Done() && refused < 3; left--)
         {
             foreach (var (slot, number) in Bestiary().Caught)
             {
-                if (!Wanted(number) || CrucibleBoard.Team() is var team && team.Count >= size) continue;
-                var name = Everyone.Find(e => e.Number == number).Name;
-                GameUi.Fire(book, 5, slot);
-                GameUi.Press(book, FFXIVClientStructs.FFXIV.Component.GUI.AtkEventType.MouseDown, (uint)(4 + slot));
-                bool added = await Wait.For(() => CrucibleBoard.Team().Exists(f => f.Number == number), 2000, ct);
-                RunLog.Add(added ? $"Crucible: {name} joins the team" : $"Crucible: couldn't add {name} to the team", added ? LogKind.Detail : LogKind.Warning);
-                if (!added && ++refused >= 3) break;
-                await Wait.Ms(300, ct);
+                if (!Wanted(number) || CrucibleBoard.Team().Count >= size) continue;
+                if (!await Add(slot, number, ct) && ++refused >= 3) break;
             }
-            uint page = Bestiary().Page, pages = Bestiary().Pages;
-            if (pages < 2 || left == 1 || Done()) break;
-            GameUi.Fire(book, 3, (page + 1) % pages);
-            if (!await Wait.For(() => Bestiary().Page != page, 3000, ct)) break;
-            await Wait.Ms(400, ct);
+            if (left == 1 || Done() || !await NextPage(ct)) break;
         }
-        GameUi.Fire(book, 0);
-        await Wait.For(() => !GameUi.IsReady(book), 3000, ct);
-        await Wait.Ms(300, ct);
+        await CloseBook(ct);
     }
 
     private static unsafe (uint Page, uint Pages, bool Filtered, List<(int Slot, uint Number)> Caught) Bestiary()

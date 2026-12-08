@@ -18,12 +18,33 @@ internal static class Retainers
 
     private static bool on, gaveUp;
 
+    public static bool GaveUp => gaveUp;
     public static void Start() => gaveUp = false;
 
     public static string? Problem(Configuration cfg) =>
         !cfg.Retainers ? null
         : !Ipc.AutoRetainerInstalled ? "Sending retainers out needs the AutoRetainer plugin"
-        : Ipc.LifestreamInstalled ? null : "Sending retainers out needs the Lifestream plugin to get to an inn";
+        : cfg.BellAt == WaitPlace.Nowhere ? cfg.Bell == null ? "Pick a summoning bell under Between runs > Retainers, or use an inn's" : null
+        : Ipc.LifestreamInstalled ? null : "Sending retainers out needs the Lifestream plugin to get to a summoning bell";
+
+    public static bool IsBell(uint id) => Bells.Contains(id);
+
+    /// <summary>A bell you chose that can't be reached isn't the end of it: inns always have one.</summary>
+    private static async Task GoToBell(Configuration cfg, CancellationToken ct)
+    {
+        if (cfg.BellAt != WaitPlace.Inn)
+        {
+            try
+            {
+                if (cfg.BellAt != WaitPlace.Nowhere) await Travel.To(cfg.BellAt, ct);
+                else if (cfg.Bell is { } b) await Travel.ToSpot(b, 5, "your summoning bell", ct);
+                if (await Wait.For(() => Bell() != null, 5000, ct)) return;
+                RunLog.Add("There's no summoning bell where you chose, so it's an inn this time", LogKind.Warning);
+            }
+            catch (RunStopped ex) { RunLog.Add(ex.Message + ". Going to an inn instead", LogKind.Warning); }
+        }
+        await Travel.To(WaitPlace.Inn, ct);
+    }
 
     private static bool AtBell => Services.Condition[ConditionFlag.OccupiedSummoningBell];
 
@@ -39,7 +60,7 @@ internal static class Retainers
         try
         {
             status("Going to a summoning bell");
-            if (Bell() == null) await Travel.To(WaitPlace.Inn, ct);
+            if (Bell() == null) await GoToBell(cfg, ct);
             if (!await Wait.For(() => Bell() != null, 10_000, ct)) throw new RunStopped("Couldn't find a summoning bell");
             await Travel.WalkTo(Bell()!.Position, 3.5f, "Couldn't reach the summoning bell", ct);
 

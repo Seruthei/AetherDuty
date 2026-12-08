@@ -4,9 +4,9 @@ using Dalamud.Configuration;
 
 namespace AetherDuty;
 
+/// <summary>Who goes to the Crucible: the team set in the game, that one filled up, only the picked familiars, or the lowest ranks with some strong ones.</summary>
+public enum CrucibleTeam { AsSet, Fill, Picks, Lowest }
 /// <summary>How to get into a duty. Saved as numbers, so new ones go at the end.</summary>
-/// <summary>Who goes to the Crucible: the team set in the game, that one filled up, or only the picked familiars.</summary>
-public enum CrucibleTeam { AsSet, Fill, Picks }
 public enum EntryMode { DutySupport, Unsynced, Trust, Squadron, DutyFinder, Variant, Novice, Crucible }
 public enum GoalCount { ObtainedThisSession, HeldInTotal }
 public enum PlayMode { OneDuty, Playlist, Leveling }
@@ -20,7 +20,32 @@ public enum WaitPlace { Nowhere, Inn, House, SharedHouse, FreeCompany, Apartment
 public enum MultiModeWork { Retainers, Submersibles, Both }
 public enum TargetOrder { MostMaxHp, LeastMaxHp, MostHp, LeastHp, Nearest }
 public enum MeleeSide { Anywhere, Flank, Rear }
-public enum AtEnd { Nothing, LogOut, CloseGame }
+/// <summary>Saved as numbers, so new ones go at the end.</summary>
+public enum AtEnd { Nothing, LogOut, CloseGame, MultiMode, NightMode, ShutDown }
+public enum LeaveMode { RightAway, AfterWait, Myself }
+/// <summary>Who decides what the best gear is.</summary>
+public enum GearSource { Game, Gearsetter, Stylist }
+
+/// <summary>Something in the world you picked, such as a mender.</summary>
+[Serializable]
+public sealed class Spot
+{
+    public uint Territory { get; set; }
+    /// <summary>The object or NPC there.</summary>
+    public uint Id { get; set; }
+    public float X { get; set; }
+    public float Y { get; set; }
+    public float Z { get; set; }
+    [Newtonsoft.Json.JsonIgnore] public System.Numerics.Vector3 Position => new(X, Y, Z);
+}
+
+/// <summary>A saved copy of most settings. See Profiles for which.</summary>
+[Serializable]
+public sealed class Profile
+{
+    public string Name { get; set; } = "";
+    public string Json { get; set; } = "";
+}
 
 [Serializable]
 public sealed class PlaylistEntry
@@ -77,19 +102,30 @@ public sealed class Configuration : IPluginConfiguration
     public CrucibleTeam CrucibleTeam { get; set; } = CrucibleTeam.AsSet;
     /// <summary>The familiars to take, by their number in the bestiary.</summary>
     public HashSet<uint> CrucibleFamiliars { get; set; } = new();
+    /// <summary>With the lowest ranks: how many of the strongest come along, and how many places stay empty.</summary>
+    public int CrucibleStrong { get; set; } = 3;
+    public int CrucibleEmpty { get; set; }
     public bool CrucibleShop { get; set; } = true;
     public bool CrucibleItems { get; set; } = true;
     /// <summary>BossMod fights switched off by a route and not back on yet.</summary>
     public HashSet<string> ModulesOff { get; set; } = new();
     /// <summary>The small window shown while a run is going.</summary>
     public bool Overlay { get; set; } = true;
+    /// <summary>Don't draw the world during runs.</summary>
+    public bool NoGraphics { get; set; }
+    public LeaveMode Leave { get; set; } = LeaveMode.RightAway;
+    public int LeaveSeconds { get; set; } = 10;
+    public List<Profile> Profiles { get; set; } = new();
 
     // ---- before each run ----
     public bool EquipBest { get; set; }
+    public GearSource GearFrom { get; set; } = GearSource.Game;
     public bool SaveGearset { get; set; }
     public RepairMode Repair { get; set; } = RepairMode.Off;
     /// <summary>Repair once the most worn piece is below this percentage.</summary>
     public int RepairBelow { get; set; } = 40;
+    /// <summary>Null = the one in your Grand Company's city.</summary>
+    public Spot? Mender { get; set; }
     public bool ExtractMateria { get; set; }
     /// <summary>Food to keep up, with 1,000,000 added for high quality. 0 = none.</summary>
     public uint Food { get; set; }
@@ -107,6 +143,9 @@ public sealed class Configuration : IPluginConfiguration
     public int ShopEvery { get; set; } = 10;
     /// <summary>Let AutoRetainer send retainers out again when they're back.</summary>
     public bool Retainers { get; set; }
+    /// <summary>Where the summoning bell is. Nowhere = the one in Bell.</summary>
+    public WaitPlace BellAt { get; set; } = WaitPlace.Inn;
+    public Spot? Bell { get; set; }
     /// <summary>Let AutoRetainer log in to your other characters every so many minutes, then come back.</summary>
     public bool MultiMode { get; set; }
     public MultiModeWork MultiModeWork { get; set; } = MultiModeWork.Retainers;
@@ -131,6 +170,8 @@ public sealed class Configuration : IPluginConfiguration
     public int MinFreeSlots { get; set; } = 5;
     public AtEnd AtEnd { get; set; } = AtEnd.Nothing;
     public bool SoundAtEnd { get; set; } = true;
+    /// <summary>A .wav file. Empty = one of the game's sounds.</summary>
+    public string SoundFile { get; set; } = "";
 
     /// <summary>Route picked per duty, separately for tanks and other jobs. Normal pulls when there's no entry.</summary>
     public Dictionary<string, string> Routes { get; set; } = new();
@@ -194,6 +235,14 @@ public sealed class Configuration : IPluginConfiguration
 
     /// <summary>Kept by hand, or the subject of a goal: an item you're collecting is always safe.</summary>
     public bool IsKept(uint itemId) => KeptItems.Contains(itemId) || Goals.Exists(g => g.ItemId == itemId);
+
+    /// <summary>A copy with something set differently, for doing one chore. Its lists are the same ones, so keeping an item still works at once. Never save it.</summary>
+    internal Configuration With(Action<Configuration> change)
+    {
+        var copy = (Configuration)MemberwiseClone();
+        change(copy);
+        return copy;
+    }
 
     public void Save() => Services.PluginInterface.SavePluginConfig(this);
 }

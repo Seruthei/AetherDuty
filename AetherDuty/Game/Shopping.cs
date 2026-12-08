@@ -21,6 +21,7 @@ internal static class Shopping
     private static int lastAt;
     private static Guid order;
 
+    public static bool GaveUp => gaveUp;
     public static void Start() => (gaveUp, lastAt, order) = (false, 0, Guid.Empty);
 
     public static string? Problem(Configuration cfg) => cfg.Shop && !Ipc.KnightshopperInstalled ? "Shopping between runs needs the Knightshopper plugin" : null;

@@ -47,6 +47,9 @@ public sealed class Session : IDisposable
     internal PathRunner? Runner { get; private set; }
     /// <summary>Trying out a route from the route builder, not a real run.</summary>
     public bool Testing { get; private set; }
+    /// <summary>The chore being done outside the runs, or empty. Testing is on too then, since it isn't a run either.</summary>
+    public string Doing { get; private set; } = "";
+    public bool TryingRoute => Testing && Doing.Length == 0;
     public List<TimeSpan> RunTimes { get; } = [];
     public Stopwatch Elapsed { get; } = new();
     public int Desynthesized { get; private set; }
@@ -82,6 +85,7 @@ public sealed class Session : IDisposable
         Services.DutyState.DutyCompleted -= OnCompleted;
         if (Running) LetGo();
         Stop();
+        GiveBack();
         Ipc.ReleaseAttacks();
     }
 
@@ -113,6 +117,7 @@ public sealed class Session : IDisposable
         if (cfg.TurnIn && TurnIn.Problem() is { } t) p.Add(t);
         if (Upkeep.Problem(cfg) is { } u) p.Add(u);
         foreach (var problem in new[] { Retainers.Problem(cfg), Shopping.Problem(cfg), OtherCharacters.Problem(cfg), Storage.Problem(cfg), Cards.Problem(cfg) }) if (problem != null) p.Add(problem);
+        if (cfg.AtEnd is AtEnd.MultiMode or AtEnd.NightMode && !Ipc.AutoRetainerInstalled) p.Add("Handing over to AutoRetainer at the end needs that plugin");
         if (cfg.StopWhenStored && !Ipc.GlamourLogInstalled) p.Add("Stopping when everything is stored needs the GlamourLog plugin");
         if (cfg.WaitAt != WaitPlace.Nowhere && !Ipc.LifestreamInstalled) p.Add("Waiting at an inn, house or barracks needs the Lifestream plugin");
         else if (cfg.WaitAt == WaitPlace.Barracks && !Squadron.HasBarracks) p.Add("Waiting at the barracks needs a Grand Company");
@@ -269,7 +274,7 @@ public sealed class Session : IDisposable
         if (reason.Length == 0) return;
         Report.Capture(Current, Runner);
         Services.Chat.PrintError($"[AetherDuty] Paused: {reason}. Fix it by hand, then press Resume. To report it, type /aed report");
-        if (cfg.SoundAtEnd) Chime();
+        if (cfg.SoundAtEnd) Sounds.Play(cfg.SoundFile);
     }
 
     public void Resume()
@@ -287,11 +292,22 @@ public sealed class Session : IDisposable
     public void Tick()
     {
         if (Running && !Paused && !Testing) roller.Tick();
+        // Not while you have the controls, or you couldn't see what you're doing.
+        bool off = cfg.NoGraphics && Running && !Paused && !Testing && !yourTurn;
+        if (off == dark) return;
+        dark = off;
+        if (off) ECommons.GameFunctions.RenderDisableManager.PlaceRequest(); else ECommons.GameFunctions.RenderDisableManager.RemoveRequest();
     }
+
+    private bool dark;
+    /// <summary>The run waits inside until you leave the duty.</summary>
+    private bool yourTurn;
 
     /// <summary>Stops everything that could be moving your character or attacking.</summary>
     private void LetGo()
     {
+        // On a break nothing of ours is going, and whatever moves belongs to the other plugin.
+        if (OnBreak) return;
         Ipc.StopMoving();
         if (Ipc.LifestreamBusy) Ipc.LifestreamAbort();
         if (Presets.IsOurs(Ipc.ActivePreset())) Ipc.ClearPreset();
@@ -345,6 +361,91 @@ public sealed class Session : IDisposable
         finally { Close(preset, end, failed); }
     }
 
+    // ---------------- chores outside the runs ----------------
+
+    /// <summary>Does one of the things from between runs now. Returns why it can't, or null.</summary>
+    public string? Do(Chore chore)
+    {
+        if (Running) return Doing.Length > 0 ? "AetherDuty is still busy with something else" : "Stop the runs first";
+        if (!Services.PlayerState.IsLoaded) return "Log in to a character";
+        if (GameUi.InDuty) return "Leave the duty first";
+        var settings = Chores.Settings(cfg, chore.Key);
+        if (Chores.Problem(settings, chore.Key) is { } why) return why;
+        cts = new CancellationTokenSource();
+        var ct = cts.Token;
+        StopAfterRun = Failed = false;
+        Testing = true;
+        Doing = chore.Name;
+        RouteProgress = 0;
+        Elapsed.Restart();
+        _ = Services.Framework.Run(() => Work(chore, settings, ct));
+        return null;
+    }
+
+    private async Task Work(Chore chore, Configuration settings, CancellationToken ct)
+    {
+        var preset = Ipc.ActivePreset();
+        string end = "Stopped: " + chore.Name;
+        bool failed = false;
+        try { end = await Chores.Run(settings, chore.Key, protection, s => Status = s, ct); }
+        catch (OperationCanceledException) { }
+        catch (RunStopped ex) { end = ex.Message; failed = true; }
+        catch (Exception ex)
+        {
+            RunLog.Add(ex, $"{chore.Name} failed");
+            end = "Something went wrong: " + ex.Message;
+            failed = true;
+        }
+        finally
+        {
+            Close(preset, end, failed);
+            protection.Rest();
+        }
+    }
+
+    /// <summary>Switches to a profile. Returns why it can't, or null.</summary>
+    public string? Load(string name)
+    {
+        if (Running) return "Stop the runs first";
+        if (Profiles.Find(cfg, name) is not { } p) return "There's no profile with that name";
+        if (!Profiles.Unpack(p.Json, cfg)) return "That profile can't be read";
+        cfg.Save();
+        RunLog.Add("Switched to another profile");
+        return null;
+    }
+
+    // ---------------- runs for another plugin ----------------
+
+    private (PlayMode Mode, uint Duty, EntryMode Entry, int Runs)? mine;
+
+    /// <summary>Runs a duty without changing what you had picked. Empty when it started, otherwise why not.</summary>
+    /// <param name="runs">0 = until a goal is met or it's stopped.</param>
+    public string StartFor(uint territory, int runs)
+    {
+        if (Running) return "AetherDuty is already running";
+        if (!Services.PlayerState.IsLoaded) return "Log in to a character";
+        catalog.CheckCharacter();
+        // Several duties can share a place, so one you can enter comes first.
+        if (catalog.Duties.Where(x => x.Territory == territory).OrderByDescending(x => x.Id == cfg.SelectedDuty).ThenByDescending(x => catalog.FitOf(x).Ok).FirstOrDefault() is not { } d) return "There's no route for that duty";
+        var way = catalog.CanEnter(d, cfg.Entry) ? cfg.Entry : catalog.WayFor(d);
+        // Other people are only involved when you said so yourself.
+        if (way == EntryMode.DutyFinder && (cfg.Entry != way || cfg.SelectedDuty != d.Id)) return $"{d.Name} can only be entered through the Duty Finder right now; pick that in AetherDuty first";
+        mine = (cfg.Mode, cfg.SelectedDuty, cfg.Entry, cfg.Runs);
+        (cfg.Mode, cfg.SelectedDuty, cfg.Entry, cfg.Runs) = (PlayMode.OneDuty, d.Id, way, Math.Clamp(runs, 0, 999));
+        Start();
+        if (Running) return "";
+        GiveBack();
+        return Status;
+    }
+
+    private void GiveBack()
+    {
+        if (mine is not { } m) return;
+        (cfg.Mode, cfg.SelectedDuty, cfg.Entry, cfg.Runs) = m;
+        mine = null;
+        cfg.Save();
+    }
+
     private PathRunner Walker(RouteOption route, EntryMode mode)
     {
         PathRunner? runner = null;
@@ -362,6 +463,8 @@ public sealed class Session : IDisposable
         PauseReason = "";
         if (failed) Report.Capture(Current, Runner);                     // before everything is let go
         LetGo();
+        OnBreak = false;
+        breakUntil = 0;
         if (!string.IsNullOrEmpty(preset) && !Presets.IsOurs(preset)) Ipc.SetPreset(preset);
         Elapsed.Stop();
         cts?.Dispose();
@@ -369,7 +472,55 @@ public sealed class Session : IDisposable
         Current = null;
         Runner = null;
         Testing = false;
+        Doing = "";
+        GiveBack();
         Finish(end, failed);
+    }
+
+    // ---------------- breaks for other plugins ----------------
+
+    private const int BreakLasts = 60_000;
+    private long breakUntil;
+    private string breakFor = "";
+
+    private bool BreakWanted => Environment.TickCount64 < breakUntil;
+    /// <summary>Standing by between runs while another plugin uses the character.</summary>
+    public bool OnBreak { get; private set; }
+
+    /// <summary>
+    /// Asks for a break before the next run. The other plugin keeps asking for as long as it needs the character, so
+    /// when it's gone the runs carry on by themselves. True once the character is free.
+    /// </summary>
+    public bool AskForBreak(string who)
+    {
+        if (!Running || Testing) return false;
+        breakFor = string.IsNullOrWhiteSpace(who) ? "another plugin" : who;
+        breakUntil = Environment.TickCount64 + BreakLasts;
+        return OnBreak;
+    }
+
+    public void EndBreak() => breakUntil = 0;
+
+    private async Task Break(CancellationToken ct)
+    {
+        await Wait.Must(() => GameUi.Ready && !GameUi.InCombat, 60_000, "Your character is busy", ct);
+        if (!BreakWanted) return;
+        var before = Inventory.Counts();
+        LetGo();
+        Status = $"Taking a break for {breakFor}";
+        Elapsed.Stop();
+        OnBreak = true;
+        while (BreakWanted) await Wait.Ms(250, ct);
+        Status = "The break is over";
+        await Wait.Must(() => GameUi.Ready && !GameUi.InCombat, 120_000, "Your character is still busy after the break", ct);
+        // The last thing that came in can arrive a moment later.
+        await Wait.Ms(1500, ct);
+        await Wait.Must(() => GameUi.Ready, 60_000, "Your character is still busy after the break", ct);
+        // What came in during the break isn't loot: it doesn't count toward goals, and it's never thrown away.
+        protection.Bought(before);
+        Goals.Tick(force: true, counting: false);
+        OnBreak = false;
+        Elapsed.Start();
     }
 
     // ---------------- running ----------------
@@ -379,7 +530,7 @@ public sealed class Session : IDisposable
         // Put back whatever BossMod preset was on before.
         var preset = Ipc.ActivePreset();
         string end = "Stopped";
-        bool failed = false, finished = false;
+        bool failed = false, finished = false, asked = mine != null;
         try
         {
             if (inside is { } here)
@@ -399,6 +550,7 @@ public sealed class Session : IDisposable
                 Goals.Tick(force: true);
                 if ((Goals.Reached() ?? Reached()) is { } met) { end = met; break; }
                 if (StopAfterRun) { end = $"Stopped after {Count(RunsDone)}"; break; }
+                if (BreakWanted) { await Break(ct); continue; }
                 if (Inventory.FreeSlots() < cfg.MinFreeSlots) throw new RunStopped($"Only {Inventory.FreeSlots()} bag slots are free");
                 var next = Next();
                 if (next.Duty is not { } d) { end = next.Over; break; }
@@ -444,10 +596,11 @@ public sealed class Session : IDisposable
         finally
         {
             Close(preset, end, failed);
-            if (cfg.SoundAtEnd && (finished || failed)) Chime();
+            protection.Rest();
+            if (cfg.SoundAtEnd && (finished || failed)) Sounds.Play(cfg.SoundFile);
         }
-        // Not when you pressed Stop or Finish run, and not when something went wrong.
-        if (finished && !StopAfterRun) await Leave(cfg.AtEnd);
+        // Not when you pressed Stop or Finish run, not when something went wrong, and not when another plugin asked: it may have more to do.
+        if (finished && !StopAfterRun && !asked) await Leave(cfg.AtEnd);
     }
 
     private async Task ToWaitingPlace(CancellationToken ct)
@@ -470,16 +623,73 @@ public sealed class Session : IDisposable
         await Tidy(ct);
     }
 
-    private static unsafe void Chime() => FFXIVClientStructs.FFXIV.Client.UI.UIGlobals.PlayChatSoundEffect(1);
-
     private async Task Leave(AtEnd how)
     {
         if (how == AtEnd.Nothing) return;
         await Wait.For(() => GameUi.Ready, 10_000, CancellationToken.None);
         // Started again in the meantime, or a window is open that isn't ours to answer.
         if (Running || GameUi.IsReady("SelectYesno")) return;
+        switch (how)
+        {
+            case AtEnd.MultiMode:
+                RunLog.Add(Ipc.SetMultiMode(true) ? "AutoRetainer's multi mode is on" : "AutoRetainer didn't start its multi mode");
+                return;
+            case AtEnd.NightMode:
+                RunLog.Add("Switching on AutoRetainer's night mode");
+                Chat.ExecuteCommand("/ays night e");
+                return;
+            case AtEnd.ShutDown:
+                if (Dalamud.Utility.Util.IsWine()) break;
+                if (!await Countdown()) return;
+                // Once the game is gone nothing here runs any more, so Windows gets the request with a delay.
+                PowerOff();
+                break;
+        }
         Chat.ExecuteCommand(how == AtEnd.LogOut ? "/logout" : "/shutdown");
         await Wait.For(() => GameUi.YesNo(true), 5000, CancellationToken.None);
+    }
+
+    /// <summary>A minute to change your mind. Stop calls it off, and it shows up as something that's running.</summary>
+    private async Task<bool> Countdown()
+    {
+        cts = new CancellationTokenSource();
+        var ct = cts.Token;
+        Testing = true;
+        Doing = "Shutting down the PC";
+        RunLog.Add("The PC shuts down in a minute");
+        Services.Chat.Print("[AetherDuty] Your PC shuts down in a minute. Press Stop or type /aed stop to keep it on");
+        try
+        {
+            for (int left = 60; left > 0; left--)
+            {
+                status = $"The PC shuts down in {left} seconds";
+                await Wait.Ms(1000, ct);
+            }
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            Finish("The PC stays on", failed: false);
+            return false;
+        }
+        finally
+        {
+            Pause.Set(false);
+            cts.Dispose();
+            cts = null;
+            Testing = false;
+            Doing = "";
+        }
+    }
+
+    /// <summary>Not forced: a program with unsaved work can still hold it up.</summary>
+    private static void PowerOff()
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(System.IO.Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile -Command \"Start-Sleep 30; shutdown.exe /s /t 0\"") { CreateNoWindow = true, UseShellExecute = false })?.Dispose();
+        }
+        catch (Exception ex) { RunLog.Add(ex, "Shutting down the PC failed"); }
     }
 
     private static async Task Commands(string commands, CancellationToken ct)
@@ -527,6 +737,19 @@ public sealed class Session : IDisposable
         Status = "Leaving";
         RouteProgress = 1;
         Goals.Tick(force: true);
+        if (cfg.Leave == LeaveMode.AfterWait && cfg.LeaveSeconds > 0)
+        {
+            Status = $"Leaving in {cfg.LeaveSeconds} seconds";
+            await Wait.For(() => !GameUi.InDuty, cfg.LeaveSeconds * 1000, ct);
+        }
+        else if (cfg.Leave == LeaveMode.Myself)
+        {
+            Status = "The duty is done. Leave when you're ready";
+            if (cfg.SoundAtEnd) Sounds.Play(cfg.SoundFile);
+            yourTurn = true;
+            try { while (GameUi.InDuty) await Wait.Ms(500, ct); }
+            finally { yourTurn = false; }
+        }
         await Entrance.Leave(ct);
         await Wait.Ms(1500, ct);
         Goals.Tick(force: true);

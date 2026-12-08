@@ -252,8 +252,23 @@ public sealed class MainWindow : AppWindow
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted("Team");
         ImGui.SameLine(Theme.Px(80));
-        if (Widgets.Segmented("##familiars", ref team, ["As set in the game", "Fill empty places", "My picks"], wide)) Set(() => cfg.CrucibleTeam = (CrucibleTeam)team);
+        if (Widgets.Segmented("##familiars", ref team, ["As set", "Fill up", "My picks", "Level up"], wide)) Set(() => cfg.CrucibleTeam = (CrucibleTeam)team);
         if (cfg.CrucibleTeam == CrucibleTeam.Fill) Widgets.Faint("Keeps your team and adds others you've caught until it's full.");
+        if (cfg.CrucibleTeam == CrucibleTeam.Lowest)
+        {
+            Widgets.Colored("This changes the team saved in the game before every run, so that your lowest ranks come along. Reading all ranks takes a while the first time.", Theme.Amber, wrap: true);
+            int strong = cfg.CrucibleStrong, empty = cfg.CrucibleEmpty;
+            if (Widgets.Number("##strong", ref strong, 0, 6)) Set(() => cfg.CrucibleStrong = strong);
+            ImGui.SameLine();
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted("of the strongest come too");
+            Widgets.Tip("They win the fights. With 0, only the lowest ranks go.");
+            if (Widgets.Number("##empty", ref empty, 0, 12)) Set(() => cfg.CrucibleEmpty = empty);
+            ImGui.SameLine();
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted("places stay empty");
+            Widgets.Tip("For a smaller team. At least three always go.");
+        }
         if (cfg.CrucibleTeam == CrucibleTeam.Picks)
         {
             Widgets.Colored("This changes the team saved in the game: everyone you haven't picked is taken out.", Theme.Amber, wrap: true);
@@ -719,6 +734,12 @@ public sealed class MainWindow : AppWindow
             form.Choice("What counts", cfg.GoalCounting == GoalCount.ObtainedThisSession ? 0 : 1, v => cfg.GoalCounting = v == 0 ? GoalCount.ObtainedThisSession : GoalCount.HeldInTotal,
                         ["Picked up since Start", "Everything I hold"], "Goals are checked after each run, so you can end up with a few more than you asked for.");
         });
+        form.Section("Leaving the duty", FontAwesomeIcon.SignOutAlt, () =>
+        {
+            form.Choice("When the duty is done, leave", (int)cfg.Leave, v => cfg.Leave = (LeaveMode)v, ["Right away", "After a while", "When I do"],
+                        cfg.Leave == LeaveMode.Myself ? "AetherDuty waits inside until you leave, then carries on." : null);
+            if (cfg.Leave == LeaveMode.AfterWait) form.Number("Seconds to wait", cfg.LeaveSeconds, v => cfg.LeaveSeconds = v, 1, 600, step: 5, sub: true);
+        }, open: false);
         form.Section("Other ways to stop", FontAwesomeIcon.StopCircle, () =>
         {
             form.Toggle("At a job level", cfg.StopAtLevel, v => cfg.StopAtLevel = v);
@@ -733,8 +754,13 @@ public sealed class MainWindow : AppWindow
         }, "Checked between runs, never in the middle of one.", open: false);
         form.Section("When it's done", FontAwesomeIcon.DoorOpen, () =>
         {
-            form.Choice("Then", (int)cfg.AtEnd, v => cfg.AtEnd = (AtEnd)v, ["Nothing", "Log out", "Close the game"], "Only when the runs finish by themselves. Not when you stop them or something goes wrong.");
+            form.Select("Then", (int)cfg.AtEnd, v => cfg.AtEnd = (AtEnd)v, ["Do nothing", "Log out", "Close the game", "Start AutoRetainer's multi mode", "Start AutoRetainer's night mode", "Shut down the PC"],
+                        "Only when the runs finish by themselves. Not when you stop them, something goes wrong or another plugin started them.");
+            if (cfg.AtEnd == AtEnd.ShutDown) form.Note(Dalamud.Utility.Util.IsWine() ? "This doesn't work on Linux or Mac, so only the game closes." : "You get a minute to call it off with Stop. Save your work in other programs first.", Theme.Amber);
             form.Toggle("Play a sound", cfg.SoundAtEnd, v => cfg.SoundAtEnd = v, "Also when a run pauses because it needs you.");
+            if (!cfg.SoundAtEnd) return;
+            form.Text("My own sound", cfg.SoundFile, v => cfg.SoundFile = Sounds.Clean(v), "The path to a .wav file. Leave it empty for the game's sound.", @"C:\Sounds\done.wav", sub: true);
+            form.Button("Hear it", "Play", () => { if (!Sounds.Play(cfg.SoundFile)) Toasts.Show("That file can't be played, so you hear the game's sound", Theme.Amber); }, sub: true);
         }, open: false);
         if (form.End()) Set(() => { });
 
@@ -772,14 +798,20 @@ public sealed class MainWindow : AppWindow
     private void DrawCleanup(float width)
     {
         Widgets.PageTitle("Between runs", "Getting ready for the next run, and what happens to the gear you pick up.");
+        ChoreCard(width);
         form.Begin(width, null);
         form.Section("Before each run", FontAwesomeIcon.Tools, () =>
         {
-            form.Toggle("Put on my best gear", cfg.EquipBest, v => cfg.EquipBest = v, "Uses the game's recommended gear, before anything is desynthesized or turned in.");
-            if (cfg.EquipBest) form.Toggle("Save it to the gear set", cfg.SaveGearset, v => cfg.SaveGearset = v, "Replaces the gear set you're using with what you're wearing.", sub: true);
+            form.Toggle("Put on my best gear", cfg.EquipBest, v => cfg.EquipBest = v, "Before anything is desynthesized or turned in.");
+            if (cfg.EquipBest) form.Choice("Chosen by", (int)cfg.GearFrom, v => cfg.GearFrom = (GearSource)v, ["The game", "Gearsetter", "Stylist"],
+                                           cfg.GearFrom == GearSource.Stylist ? "Stylist also updates the gear set you're using." : "Gearsetter and Stylist are separate plugins.",
+                                           i => i == 0 || (i == 1 ? Ipc.GearsetterInstalled : Ipc.StylistInstalled), sub: true);
+            if (cfg.EquipBest && cfg.GearFrom != GearSource.Stylist) form.Toggle("Save it to the gear set", cfg.SaveGearset, v => cfg.SaveGearset = v, "Replaces the gear set you're using with what you're wearing.", sub: true);
             form.Choice("Repair gear", (int)cfg.Repair, v => cfg.Repair = (RepairMode)v, ["Off", "Myself", "At a mender"],
-                        cfg.Repair == RepairMode.Mender ? "Goes to the mender in your Grand Company's city with Lifestream." : "Doing it yourself needs dark matter and a high enough crafter.");
+                        cfg.Repair == RepairMode.Mender ? cfg.Mender == null ? "Goes to the mender in your Grand Company's city with Lifestream." : "Teleports to the mender you picked." : "Doing it yourself needs dark matter and a high enough crafter.");
             if (cfg.Repair != RepairMode.Off) form.Slider("When the most worn piece is below", cfg.RepairBelow, v => cfg.RepairBelow = v, 5, 99, format: "%d%%", sub: true);
+            if (cfg.Repair == RepairMode.Mender)
+                SpotRow("Mender", cfg.Mender, "Your Grand Company's", "The Grand Company's", s => cfg.Mender = s, Cleanup.Upkeep.IsMender, "Target a mender in the game first.");
             form.Toggle("Extract materia", cfg.ExtractMateria, v => cfg.ExtractMateria = v, "From worn gear at 100% spiritbond.");
             var meals = Meals();
             form.Select("Food", Math.Max(0, meals.FindIndex(m => m.Id == cfg.Food)), v => cfg.Food = meals[v].Id, meals.Select(m => m.Name).ToList(), "Lists the meals in your bags.");
@@ -789,7 +821,14 @@ public sealed class MainWindow : AppWindow
         form.Section("Retainers", FontAwesomeIcon.Bell, () =>
         {
             form.Toggle("Send my retainers out again when they're back", cfg.Retainers, v => cfg.Retainers = v,
-                        "Goes to an inn's summoning bell with Lifestream and switches AutoRetainer on until it's done, then off again. Choose which retainers take part in AutoRetainer.");
+                        "Goes to a summoning bell and switches AutoRetainer on until it's done, then off again. Choose which retainers take part in AutoRetainer.");
+            WaitPlace[] bells = [WaitPlace.Inn, WaitPlace.House, WaitPlace.SharedHouse, WaitPlace.FreeCompany, WaitPlace.Apartment, WaitPlace.Nowhere];
+            if (cfg.Retainers)
+            {
+                form.Select("Summoning bell", Math.Max(0, Array.IndexOf(bells, cfg.BellAt)), v => cfg.BellAt = bells[v], ["Inn room", "My house", "Shared house", "Free company house", "Apartment", "One I pick"],
+                            "One that's already close by is used first. If yours can't be reached, it goes to an inn.", sub: true);
+                if (cfg.BellAt == WaitPlace.Nowhere) SpotRow("My bell", cfg.Bell, "None yet", "Forget it", s => cfg.Bell = s, Retainers.IsBell, "Target a summoning bell in the game first.");
+            }
             form.Toggle("Look after my other characters too", cfg.MultiMode, v => cfg.MultiMode = v,
                         "Every so often, AutoRetainer logs in to your other characters with its multi mode. Lifestream then brings you back to this one, and the runs go on.");
             if (!cfg.MultiMode) return;
@@ -870,6 +909,94 @@ public sealed class MainWindow : AppWindow
         });
         if (form.End()) Set(() => { });
         Widgets.Faint("This covers AetherDuty only. AutoDuty and AutoRetainer don't know about your keep list.");
+    }
+
+    /// <summary>Lets you pick something in the world by targeting it.</summary>
+    private void SpotRow(string label, Spot? now, string none, string reset, Action<Spot?> set, Func<uint, bool> fits, string how)
+    {
+        var target = Services.Targets.Target;
+        bool ok = target != null && fits(target.BaseId);
+        form.Button($"{label}: {(now == null ? none : "in " + Travel.PlaceName(now.Territory))}", "Use my target", () =>
+        {
+            uint here = Services.ClientState.TerritoryType;
+            if (Travel.AetheryteIn(here) == 0) { Toasts.Show("There's no aetheryte to come back here with, so this one can't be used", Theme.Amber); return; }
+            set(new Spot { Territory = here, Id = target!.BaseId, X = target.Position.X, Y = target.Position.Y, Z = target.Position.Z });
+            cfg.Save();
+        }, ok ? null : how, ok, sub: true);
+        if (now != null) form.Button("Go back", reset, () => { set(null); cfg.Save(); }, sub: true);
+    }
+
+    // ================================================================== one thing now
+
+    private void ChoreCard(float width)
+    {
+        Widgets.BeginCard(width);
+        Widgets.CardTitle("Do one now", "The same as between runs, with the settings below. Also as commands, such as /aed repair or /aed inn.", FontAwesomeIcon.HandPointer);
+        bool free = !session.Running && !recorder.On && !GameUi.InDuty;
+        ChoreButtons(Cleanup.Chores.Tasks, free);
+        Widgets.Faint("Go to");
+        ChoreButtons(Cleanup.Chores.Trips, free);
+        if (!free) Widgets.Faint(GameUi.InDuty ? "Not inside a duty." : "Not while AetherDuty is busy.");
+        Widgets.EndCard();
+    }
+
+    private void ChoreButtons(Cleanup.Chore[] all, bool free)
+    {
+        float right = Widgets.CardInnerRight, gap = Theme.Px(6), end = 0;
+        foreach (var c in all)
+        {
+            float w = Math.Max(Widgets.ButtonWidth(c.Name, small: true, icon: c.Icon), c.Destroys ? Widgets.ButtonWidth("Really do it?", small: true) : 0);
+            if (end > 0 && end + gap + w <= right) ImGui.SameLine(0, gap);
+            bool go = c.Destroys ? Widgets.ConfirmButton(c.Name, "Really do it?", ButtonKind.Secondary, small: true, enabled: free) : Widgets.Button(c.Name, small: true, enabled: free, icon: c.Icon);
+            end = ImGui.GetItemRectMax().X;
+            if (c.Tip.Length > 0) Widgets.Tip(c.Tip);
+            if (go && session.Do(c) is { } why) Toasts.Show(why, Theme.Amber);
+        }
+    }
+
+    // ================================================================== profiles
+
+    private string profileName = "", packed = "";
+    private long nextPack;
+
+    private void ProfileCard(float width)
+    {
+        if (Environment.TickCount64 > nextPack) (packed, nextPack) = (Profiles.Pack(cfg), Environment.TickCount64 + 1000);
+        // Switching would lose settings that aren't saved anywhere.
+        bool saved = cfg.Profiles.Exists(p => p.Json == packed);
+        Widgets.BeginCard(width);
+        Widgets.CardTitle("Profiles", "Saved sets of settings, with the duty, playlist and goals. Your keep list, the route picked per duty and the window settings stay the same in all of them. /aed profile and a name switches too.", FontAwesomeIcon.LayerGroup);
+        System.Action? change = null;
+        foreach (var p in cfg.Profiles)
+        {
+            using var _ = ImRaii.PushId(p.Name);
+            float h = ImGui.GetFrameHeight(), right = Widgets.CardInnerRight;
+            var at = ImGui.GetCursorScreenPos();
+            bool now = p.Json == packed;
+            ImGui.AlignTextToFramePadding();
+            Widgets.Colored(Widgets.Fit(p.Name, right - at.X - Theme.Px(420)), now ? Theme.Good : Theme.Text);
+            if (now) { ImGui.SameLine(); Widgets.Pill("In use", Theme.Good); }
+            ImGui.SetCursorScreenPos(new Vector2(right - Theme.Px(400), at.Y));
+            bool use = saved ? Widgets.Button("Use", small: true, enabled: !now && !session.Running) : Widgets.ConfirmButton("Use", "Lose unsaved settings?", ButtonKind.Secondary, small: true, enabled: !session.Running);
+            if (use) change = () => Toasts.Show(session.Load(p.Name) ?? $"Switched to {p.Name}");
+            ImGui.SetCursorScreenPos(new Vector2(right - Theme.Px(225), at.Y));
+            if (Widgets.ConfirmButton("Save over", "Replace it?", small: true, enabled: !now && !session.Running)) change = () => Set(() => Profiles.Store(cfg, p.Name));
+            ImGui.SetCursorScreenPos(new Vector2(right - Theme.Px(110), at.Y));
+            if (Widgets.ConfirmButton("Delete", "Delete it?", small: true)) change = () => Set(() => cfg.Profiles.Remove(p));
+            ImGui.SetCursorScreenPos(at);
+            ImGui.Dummy(new Vector2(1, h));
+        }
+        Widgets.TextBox("##profile", ref profileName, "Name for the current settings", Theme.Px(280), 40);
+        ImGui.SameLine();
+        bool taken = Profiles.Find(cfg, profileName) != null;
+        // While another plugin's run is going, the duty isn't the one you picked.
+        if (Widgets.Button("Save as a profile", enabled: profileName.Trim().Length > 0 && !taken && !session.Running, icon: FontAwesomeIcon.Save))
+            change = () => { Set(() => Profiles.Store(cfg, profileName)); profileName = ""; };
+        if (taken) Widgets.Faint("There's already one with that name.");
+        Widgets.EndCard();
+        if (change == null) return;
+        change();
+        nextPack = nextCheck = 0;
     }
 
     private string spellSearch = "";
@@ -1061,6 +1188,7 @@ public sealed class MainWindow : AppWindow
     {
         if (Environment.TickCount64 > nextUpdateCount) (updateCount, nextUpdateCount) = (RouteUpdates.Count, Environment.TickCount64 + 1000);
         Widgets.PageTitle("Settings");
+        ProfileCard(width);
         form.Begin(width, null);
         form.Section("Combat", FontAwesomeIcon.FistRaised, () =>
         {
@@ -1083,8 +1211,11 @@ public sealed class MainWindow : AppWindow
             form.Toggle("Pass on cards, minions and so on I already have", cfg.PassKnown, v => cfg.PassKnown = v, "When AetherDuty rolls for you. Set that on the Run page.");
             if (cfg.Roll != RollMode.Off && lazyLoot) form.Note("LazyLoot is on too. Turn off its automatic rolling, or whichever is faster decides.", Theme.Amber);
         });
-        form.Section("Window", FontAwesomeIcon.WindowRestore, () =>
-            form.Toggle("Small window during runs", cfg.Overlay, v => cfg.Overlay = v, "Shows progress with Pause and Stop while this window is closed."));
+        form.Section("Screen", FontAwesomeIcon.WindowRestore, () =>
+        {
+            form.Toggle("Small window during runs", cfg.Overlay, v => cfg.Overlay = v, "Shows progress with Pause and Stop while this window is closed.");
+            form.Toggle("Don't draw the world during runs", cfg.NoGraphics, v => cfg.NoGraphics = v, "Saves power. Windows and menus still show. Pause to see the world again.");
+        });
         form.Section("Routes", FontAwesomeIcon.Route, () =>
         {
             form.Text("Folder", cfg.PathsFolder, v => cfg.PathsFolder = v.Trim(), System.IO.Directory.Exists(PathFile.DefaultFolder) ? "Leave it empty to use the routes that come with AetherDuty." : "Where your route files are, in AutoDuty's format. Press Reload after changing it.", PathFile.DefaultFolder);
@@ -1097,7 +1228,7 @@ public sealed class MainWindow : AppWindow
         });
         form.Section("Other plugins", FontAwesomeIcon.Plug, () =>
         {
-            form.Custom("plugins vnavmesh BossMod Wrath Combo Rotation Solver Lifestream AutoRetainer Gearsetter GlamourLog", () =>
+            form.Custom("plugins vnavmesh BossMod Wrath Combo Rotation Solver Lifestream AutoRetainer Gearsetter Stylist GlamourLog Knightshopper", () =>
             {
                 Dependency("vnavmesh", Ipc.NavInstalled, "walks");
                 Dependency("BossMod", Ipc.BossModInstalled, "moves, dodges and attacks");
@@ -1106,6 +1237,8 @@ public sealed class MainWindow : AppWindow
                 Dependency("Lifestream", Ipc.LifestreamInstalled, "travels outside duties and between characters", optional: true);
                 Dependency("AutoRetainer", Ipc.AutoRetainerInstalled, "looks after retainers and other characters", optional: true);
                 Dependency("Gearsetter", Ipc.GearsetterInstalled, "knows which gear is an upgrade", optional: true);
+                Dependency("Stylist", Ipc.StylistInstalled, "can choose your best gear", optional: true);
+                Dependency("Knightshopper", Ipc.KnightshopperInstalled, "buys what's on your list", optional: true);
                 Dependency("GlamourLog", Ipc.GlamourLogInstalled, "fills the glamour dresser", optional: true);
                 return false;
             });

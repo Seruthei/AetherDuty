@@ -30,6 +30,8 @@ internal static class TurnIn
     // Nothing is handed over on the strength of these alone: the reward window has to name the same item.
     private const int RowsPointer = 648, RowSize = 152, RowSeals = 120, RowItem = 132;
 
+    public static unsafe bool NoCompany => !Officers.ContainsKey(PlayerState.Instance()->GrandCompany);
+
     /// <summary>Why turn-ins can't work on this character, or null.</summary>
     public static unsafe string? Problem()
     {

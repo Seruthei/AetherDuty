@@ -15,8 +15,8 @@ public sealed class WorldRoute(Configuration cfg, Session session, RouteEditor e
     public void Draw()
     {
         if (GameUi.Loading || GameUi.Occupied && !GameUi.InCombat || Services.ObjectTable.LocalPlayer == null) return;
-        bool editing = editor.IsOpen && cfg.DrawEditedRoute && Services.ClientState.TerritoryType == editor.Territory && (recorder.On || session.Testing || Environment.TickCount64 - page.DrawnAt < 500);
-        if (editing) Draw(editor.Steps, session.Testing ? session.Runner?.Index ?? -1 : editor.Selected);
+        bool editing = editor.IsOpen && cfg.DrawEditedRoute && Services.ClientState.TerritoryType == editor.Territory && (recorder.On || session.TryingRoute || Environment.TickCount64 - page.DrawnAt < 500);
+        if (editing) Draw(editor.Steps, session.TryingRoute ? session.Runner?.Index ?? -1 : editor.Selected);
         else if (cfg.DrawRunRoute && session.Runner is { } r) Draw(r.Steps, r.Index);
     }
 

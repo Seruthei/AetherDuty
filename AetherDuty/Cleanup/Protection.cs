@@ -21,7 +21,28 @@ public sealed class Protection(Configuration cfg, LootTables loot)
         held = Inventory.Counts();
         table = [];
         bought = [];
+        owner = Services.PlayerState.ContentId;
+        left = null;
     }
+
+    private ulong owner;
+    private Dictionary<uint, int>? left;
+
+    /// <summary>The runs are over. Whatever comes in from here on is your own doing.</summary>
+    public void Rest()
+    {
+        if (Services.PlayerState.IsLoaded) left = Inventory.Counts();
+    }
+
+    /// <summary>Before a chore outside the runs: what you got on your own since then isn't loot, and on another character nothing is.</summary>
+    public void Wake()
+    {
+        if (owner == 0 || owner != Services.PlayerState.ContentId) Start();
+        else if (left != null) Bought(left);
+    }
+
+    /// <summary>You asked for the discard list to be cleared now, whether or not that's on between runs.</summary>
+    public bool DiscardNow { get; set; }
 
     private HashSet<uint> bought = [];
 
@@ -101,7 +122,7 @@ public sealed class Protection(Configuration cfg, LootTables loot)
     /// <summary>The part that depends only on your settings and the numbers.</summary>
     public string? WhyNotDiscarded(uint id, int stack, int added)
     {
-        if (!cfg.Discard || !cfg.DiscardItems.Contains(id)) return "not on your discard list";
+        if (!(cfg.Discard || DiscardNow) || !cfg.DiscardItems.Contains(id)) return "not on your discard list";
         if (cfg.IsKept(id)) return "on your keep list";
         if (bought.Contains(id)) return "you bought some";
         if (Services.Data.GetExcelSheet<Item>().GetRowOrDefault(id) is not { IsIndisposable: false }) return "can't be discarded";
