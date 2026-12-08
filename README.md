@@ -92,8 +92,8 @@ paste it wherever you want to send it. Two more buttons also open a new GitHub p
 Discord. The report leaves out your character's name, your Windows user name and what
 you typed into settings. The page shows everything that's copied before you send it.
 
-Weren't there when it happened? The log of every run that had trouble is saved, up to the last 40. Find the run in the summary or
-on **History** and press **Copy log**. The same things are left out.
+Done more runs since? The log of every run is kept for 7 days. On the **Log** page, click **Last 7 days**, find the run and press
+**Copy log**. Runs where something went wrong are marked. The same things are left out.
 
 ## Routes
 

@@ -1370,9 +1370,59 @@ public sealed class MainWindow : AppWindow
 
     private bool showSteps;
 
+    private int logView, keptShown = 50;
+    private long nextKept;
+    private List<(KeptLog Log, string Result, List<string> Issues)> kept = [];
+    private bool onlyIssues;
+
+    private void DrawKeptLogs(float width)
+    {
+        if (Environment.TickCount64 > nextKept)
+        {
+            kept = RunLogs.All().Select(l => { var (how, issues) = RunLogs.About(l); return (l, how, issues); }).ToList();
+            nextKept = Environment.TickCount64 + 3000;
+        }
+        if (kept.Count == 0) { Widgets.Empty(width, FontAwesomeIcon.List, "No runs yet", $"The log of each run shows up here and stays for {RunLogs.Days} days."); return; }
+        int bad = kept.Count(k => k.Issues.Count > 0);
+        Widgets.ToggleRow($"Only runs with issues ({bad} of {kept.Count})", ref onlyIssues);
+        var shown = kept.Where(k => !onlyIssues || k.Issues.Count > 0).ToList();
+        if (shown.Count == 0) Widgets.Faint("No run had an issue.");
+        foreach (var day in shown.Take(keptShown).GroupBy(k => k.Log.Time.Date))
+        {
+            Widgets.BeginCard(width);
+            Widgets.CardTitle(day.Key == DateTime.Today ? "Today" : day.Key == DateTime.Today.AddDays(-1) ? "Yesterday" : day.Key.ToString("dddd, MMM d"));
+            foreach (var (l, how, issues) in day)
+            {
+                using var _ = ImRaii.PushId(l.File);
+                if (Widgets.Button("Copy log", small: true, icon: FontAwesomeIcon.Copy))
+                {
+                    if (RunLogs.Read(l) is { } text) { ImGui.SetClipboardText(text); Toasts.Show("Log copied. Paste it with Ctrl+V"); }
+                    else Toasts.Show("That log is gone", Theme.Amber);
+                }
+                ImGui.SameLine();
+                Widgets.Colored($"{l.Time:HH:mm}  {l.Duty}", Theme.Text);
+                ImGui.SameLine();
+                if (issues.Count > 0)
+                {
+                    Widgets.Pill(issues.Count == 1 ? "Issue" : $"{issues.Count} issues", Theme.Amber);
+                    if (ImGui.IsItemHovered()) Widgets.Tooltip(string.Join("\n", issues));
+                    ImGui.SameLine();
+                }
+                Widgets.Colored(Widgets.Fit(how, Math.Max(Theme.Px(40), Widgets.CardInnerRight - ImGui.GetCursorScreenPos().X)), Theme.TextFaint);
+                if (ImGui.IsItemHovered()) Widgets.Tooltip(how);
+            }
+            Widgets.EndCard();
+        }
+        if (shown.Count > keptShown && Widgets.Button($"Show more ({shown.Count - keptShown} left)", small: true)) keptShown += 50;
+        Widgets.Faint("Your character's name and your Windows user name are left out.");
+        if (Widgets.ConfirmButton("Delete these logs", small: true)) { RunLogs.Clear(); nextKept = 0; }
+    }
+
     private void DrawLog(float width)
     {
-        Widgets.PageTitle("Log", "What AetherDuty did lately, newest first.");
+        Widgets.PageTitle("Log", logView == 0 ? "What AetherDuty did lately, newest first." : $"Every run of the last {RunLogs.Days} days. Copy the one you want to share.");
+        if (Widgets.Segmented("##logview", ref logView, ["Now", $"Last {RunLogs.Days} days"])) nextKept = 0;
+        if (logView == 1) { DrawKeptLogs(width); return; }
         Widgets.ToggleRow("Show every route step", ref showSteps);
         ImGui.SameLine();
         var lines = Enumerable.Reverse(RunLog.Lines).Where(l => showSteps || l.Kind != LogKind.Detail).Take(300).ToList();

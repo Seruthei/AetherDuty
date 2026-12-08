@@ -23,6 +23,7 @@ public sealed class ReportPage(Configuration cfg, Session session, Catalog catal
         Widgets.CardTitle("What went wrong?", icon: FontAwesomeIcon.Bug);
         ImGui.InputTextMultiline("##what", ref description, 2000, new Vector2(Widgets.CardInnerWidth, Theme.Px(90)));
         Widgets.Faint("For example: it kept running into a wall after the second boss.");
+        Widgets.Faint($"Did it happen in an earlier run? Copy that run's log instead: Log page > Last {RunLogs.Days} days.");
         if (Widgets.Button("Copy report", ButtonKind.Primary, icon: FontAwesomeIcon.Copy))
         {
             Make();

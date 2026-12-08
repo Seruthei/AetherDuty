@@ -29,6 +29,7 @@ public sealed class Plugin : IDalamudPlugin
         this.pi = pi;
         pi.Create<Services>();
         RunLog.Open();
+        RunLogs.Tidy(DateTime.Now);
         RunLog.Add($"AetherDuty {GetType().Assembly.GetName().Version?.ToString(3)} loaded");
         ECommonsMain.Init(pi, this);
         Fonts.Init(pi);
@@ -134,6 +135,7 @@ public sealed class Plugin : IDalamudPlugin
         StayPut.Dispose();
         Game.Notify.Dispose();
         ECommonsMain.Dispose();
+        RunLogs.Close();
         RunLog.Close();
     }
 }

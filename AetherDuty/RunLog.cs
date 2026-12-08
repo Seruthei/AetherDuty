@@ -35,6 +35,7 @@ public static class RunLog
             if (lines.Count >= Most) lines.RemoveRange(0, Most / 10);
             var line = (Time: DateTime.Now, kind, text);
             lines.Add(line);
+            RunLogs.Add(line.Time, kind, text);
             try { file?.WriteLine($"{line.Time.ToString(TimeFormat, CultureInfo.InvariantCulture)}\t{(int)kind}\t{text.Replace("\r", "").Replace("\n", "\\n")}"); }
             catch (Exception ex) { file = null; Services.Log.Warning("The log can't be written to its file any more: " + ex.Message); }
         }

@@ -602,6 +602,7 @@ public sealed class Session : IDisposable
         Doing = "";
         GiveBack();
         Finish(end, failed);
+        if (runs) RunLogs.End(failed ? end : null);
         if (runs) Summarize(end, failed);
     }
 
@@ -617,6 +618,7 @@ public sealed class Session : IDisposable
     private void Keep(string what)
     {
         if (Testing) return;
+        RunLogs.Trouble(what);
         incident ??= Incidents.New(Current?.Name ?? "Between runs");
         incident.Events.Add(Privacy.Clean($"{DateTime.Now:HH:mm} {what}"));
         Write(incident, always: true);
@@ -629,6 +631,15 @@ public sealed class Session : IDisposable
         incident.Outcome = outcome;
         Write(incident, always: false);
         incident = null;
+    }
+
+    /// <summary>From here on, the log belongs to the next run.</summary>
+    private void KeepLog()
+    {
+        string about;
+        try { about = Report.Summary(cfg, this, catalog); }
+        catch (Exception ex) { about = Privacy.Clean("The summary couldn't be made: " + ex.Message); }
+        RunLogs.Begin(Current?.Name ?? "Unknown duty", about);
     }
 
     private void Write(Incident i, bool always)
@@ -755,6 +766,7 @@ public sealed class Session : IDisposable
             if (inside is { } here)
             {
                 Current = here.Duty;
+                KeepLog();
                 protection.Add(here.Duty.Id);
                 if (await Once(here.Duty, catalog.RouteFor(here.Duty) ?? throw new RunStopped("There's no route for this duty"), here.Mode, true, ct)) await Done(ct);
             }
@@ -776,6 +788,7 @@ public sealed class Session : IDisposable
                 if (Problems(d, next.Mode).FirstOrDefault() is { } problem) { endFix = problem.Fix; throw new RunStopped(problem.Text); }
 
                 Current = d;
+                KeepLog();
                 await Prepare(ct);
                 // Command missions start in the barracks and the Crucible at Lauda, so going anywhere else first would be a detour.
                 bool place = next.Mode is not (EntryMode.Squadron or EntryMode.Crucible);
@@ -960,6 +973,8 @@ public sealed class Session : IDisposable
             var bonuses = meter?.Bonuses(earned);
             if (earned > 0) RunLog.Add($"EXP: {earned:N0}, {bonuses?.Values.Sum() ?? 0:N0} of it from bonuses in {meter?.Count ?? 0} messages ({string.Join(", ", bonuses?.Select(b => $"{b.Key} {b.Value:N0}") ?? [])}). The game's data says {d.Exp:N0}. Marks: {ExpBonuses.Marks()}", LogKind.Detail);
             meter = null;
+            if (runner.Deaths > 0) RunLogs.Trouble($"Died {runner.Deaths} time{(runner.Deaths == 1 ? "" : "s")}");
+            RunLogs.Ended(result.Length == 0 ? "Finished" : result);
             History.Add(new RunRecord(DateTime.Now, d.Id, Services.PlayerState.ClassJob.ValueNullable?.Abbreviation.ExtractText() ?? "", Services.PlayerState.Level,
                 Took().TotalSeconds, runner.Deaths, result)
                 { Exp = earned, Whole = !inside && result.Length == 0, Bonuses = bonuses });
