@@ -266,7 +266,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
     {
         float best = float.MaxValue, before = float.MaxValue;
         var since = Pause.Now;
-        int nudges = 0;
+        int nudges = 0, moved = 0;
         var whereabouts = new Whereabouts();
         while (true)
         {
@@ -281,10 +281,12 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
                 // Stairs and doors that lead to another map can take you through before you're where the step is. The path from
                 // the other side would lead straight back, and so would the step itself.
                 var me = GameUi.Position;
-                int on = AfterJump(path.Steps, Index, was, me, Skip);
+                int on = AfterJump(path.Steps, Index, was, me, Skip, PathRules.Again);
                 RunLog.Add($"Moved from {was} to {me} on step {Index + 1}{(on == Index ? ", finding a new path" : "")}", LogKind.Detail);
                 await DropPath(ct);
                 if (on != Index) { CarryOnAt(on); return false; }
+                // Loading starts the wait for getting closer over, so going back and forth has its own limit.
+                if (++moved >= MovedLimit) { await Stuck($"moved {moved} times on step {Index + 1} without reaching it", ct); return false; }
                 continue;
             }
 
@@ -342,6 +344,8 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         }
     }
 
+    private const int MovedLimit = 4;
+
     /// <summary>Notices when the game puts you somewhere else, which can be over too quickly to see it load.</summary>
     private sealed class Whereabouts
     {
@@ -379,24 +383,28 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
     /// The step to go on with after the game moved you. Normally the same one. When you had almost reached it and are now closest to
     /// one that comes after it, that one, as long as there's nothing to do in between but walking.
     /// </summary>
-    public static int AfterJump(List<PathStep> steps, int at, Vector3 was, Vector3 me, Func<PathStep, bool> skip)
+    public static int AfterJump(List<PathStep> steps, int at, Vector3 was, Vector3 me, Func<PathStep, bool> skip, Func<PathStep, bool> again)
     {
         float Far(int i) => Vector3.Distance(steps[i].Position, me);
         if (at < 0 || at >= steps.Count || Vector3.Distance(steps[at].Position, was) > 20) return at;
-        int to = at;
+        int to = at, choice = -1;
         for (int i = at, seen = 0; i < steps.Count && seen < 6; i++)
         {
             var s = steps[i];
             if (skip(s)) continue;
             if (s.HasPosition) { seen++; if (Far(i) < Far(to)) to = i; }
-            bool passing = s.While.Count + s.Until.Count == 0
-                && (s.Name is "MoveTo" or "Wait" or "AutoMoveFor" or "Jump" || !s.HasPosition && s.Name is "StopForCombat" or "Rotation" or "BossMod");
-            if (!passing) break;
+            bool passing = (i == at ? !again(s) : s.While.Count + s.Until.Count == 0)
+                && (s.Name is "MoveTo" or "Wait" or "AutoMoveFor" or "Jump" || !s.HasPosition && (s.Name is "StopForCombat" or "Rotation" or "BossMod" || s.Name == "WaitFor" && s.Arg(0).ToLowerInvariant() is "isready" or "ready"));
+            if (passing) continue;
+            if (i > at && !s.HasPosition && s.Name is "ModifyIndex" or "ConditionAction") choice = i;
+            break;
         }
         // Back where you came from: the step still has to be reached.
         for (int i = at - 1, seen = 0; i >= 0 && seen < 6; i--)
             if (steps[i].HasPosition && !skip(steps[i])) { seen++; if (Far(i) <= Far(to)) return at; }
-        return Far(to) < Far(at) - 10 ? to : at;
+        if (Far(to) < Far(at) - 10) return to;
+        // The route decides here where it goes on, so let it.
+        return choice >= 0 && Far(at) > 80 ? choice : at;
     }
 
     // ---------------- steps ----------------
