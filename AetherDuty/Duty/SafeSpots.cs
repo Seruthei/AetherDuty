@@ -20,6 +20,7 @@ internal sealed class SafeSpots
         new(0x193F, 7372, 9, new(352, 392), 19),   // Baelsar's Wall, The Griffin: Blades of the Griffin casting Corrosion
     ];
 
+    private readonly Comets comets = new();
     private readonly Dictionary<ulong, Vector3> seen = new();
     private int deadBefore;
     private Vector3? spot;
@@ -33,7 +34,11 @@ internal sealed class SafeSpots
         deadBefore = 0;
         spot = null;
         sapling = 0;
+        comets.Reset();
     }
+
+    /// <summary>Leaving the place kills you, so nothing that moves you may be used.</summary>
+    public bool Still { get; private set; }
 
     // ---------------- Dohn Mheg, Griaule: saplings feed the boss unless someone stands in between ----------------
 
@@ -106,6 +111,9 @@ internal sealed class SafeSpots
     /// <summary>Where to stand right now, or null when there's nothing special to do.</summary>
     public Vector3? Now()
     {
+        var hide = comets.Now();
+        Still = hide != null;
+        if (hide != null) return hide;
         if (Feed() is { } between) return between;
         foreach (var f in Fights)
         {

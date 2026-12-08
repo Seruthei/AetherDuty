@@ -78,11 +78,13 @@ public sealed class Session : IDisposable
         Goals = new GoalTracker(cfg);
         roller = new Roller(cfg);
         Services.DutyState.DutyCompleted += OnCompleted;
+        Seals.Arrived = () => Goals.Tick(force: true, counting: false);
     }
 
     public void Dispose()
     {
         Services.DutyState.DutyCompleted -= OnCompleted;
+        Seals.Arrived = null;
         if (Running) LetGo();
         Stop();
         GiveBack();
@@ -115,6 +117,7 @@ public sealed class Session : IDisposable
         }
         if (Reached() is { } done) p.Add(done + ". Change that under Goals & stopping to go on");
         if (cfg.TurnIn && TurnIn.Problem() is { } t) p.Add(t);
+        if (Seals.Problem(cfg) is { } seals) p.Add(seals);
         if (Upkeep.Problem(cfg) is { } u) p.Add(u);
         foreach (var problem in new[] { Retainers.Problem(cfg), Shopping.Problem(cfg), OtherCharacters.Problem(cfg), Storage.Problem(cfg), Cards.Problem(cfg) }) if (problem != null) p.Add(problem);
         if (cfg.AtEnd is AtEnd.MultiMode or AtEnd.NightMode && !Ipc.AutoRetainerInstalled) p.Add("Handing over to AutoRetainer at the end needs that plugin");
@@ -258,6 +261,8 @@ public sealed class Session : IDisposable
         OtherCharacters.Start(cfg);
         Storage.Start();
         Cards.Start();
+        TurnIn.Start();
+        Seals.Start();
         noPlace = false;
         _ = Services.Framework.Run(() => Loop(inside, ct));
     }
@@ -298,6 +303,10 @@ public sealed class Session : IDisposable
         dark = off;
         if (off) ECommons.GameFunctions.RenderDisableManager.PlaceRequest(); else ECommons.GameFunctions.RenderDisableManager.RemoveRequest();
     }
+
+    /// <summary>What comes in right now is bought or from a retainer, so it isn't loot.</summary>
+    public bool Receiving => receiving || Seals.Buying;
+    private bool receiving;
 
     private bool dark;
     /// <summary>The run waits inside until you leave the duty.</summary>
@@ -558,17 +567,12 @@ public sealed class Session : IDisposable
                 if (Problems(d, next.Mode).FirstOrDefault() is { } problem) throw new RunStopped(problem);
 
                 Current = d;
-                if (RunsDone > 0) await Commands(cfg.CommandsBetween, ct);
-                await Shopping.Run(cfg, RunsDone, protection, s => Status = s, ct);
-                await Retainers.Run(cfg, s => Status = s, ct);
-                await OtherCharacters.Run(cfg, s => Status = s, ct);
-                Goals.Tick(force: true, counting: false);
+                await Prepare(ct);
                 // Command missions start in the barracks and the Crucible at Lauda, so going anywhere else first would be a detour.
                 bool place = next.Mode is not (EntryMode.Squadron or EntryMode.Crucible);
                 if (place) await ToWaitingPlace(ct);
                 if (RunsDone > 0 && cfg.WaitBetween > 0) { Status = $"Waiting {cfg.WaitBetween} seconds"; await Wait.Ms(cfg.WaitBetween * 1000, ct); }
-                await Upkeep.Run(cfg, s => Status = s, ct);
-                if (place) await ToWaitingPlace(ct);                     // back from the mender
+                await Upkeep.Supplies(cfg, s => Status = s, ct);
                 protection.Add(d.Id);
                 try { await Once(d, catalog.RouteFor(d)!, next.Mode, false, ct); }
                 catch (NoTrustParty ex)
@@ -755,22 +759,73 @@ public sealed class Session : IDisposable
         Goals.Tick(force: true);
     }
 
+    /// <summary>What's done before a run, in your order.</summary>
+    private async Task Prepare(CancellationToken ct)
+    {
+        Action<string> say = s => Status = s;
+        foreach (var step in Order.Before(cfg))
+        {
+            Goals.Tick(force: true);
+            receiving = step is BeforeRun.Shop or BeforeRun.Retainers;
+            try
+            {
+                switch (step)
+                {
+                    case BeforeRun.Commands: if (RunsDone > 0) await Commands(cfg.CommandsBetween, ct); break;
+                    case BeforeRun.Shop: await Shopping.Run(cfg, RunsDone, protection, say, ct); break;
+                    case BeforeRun.Retainers: await Retainers.Run(cfg, say, ct); break;
+                    case BeforeRun.Characters: await OtherCharacters.Run(cfg, say, ct); break;
+                    case BeforeRun.Gear: if (cfg.EquipBest) await Upkeep.Equip(cfg, say, ct); break;
+                    case BeforeRun.Repair: await Upkeep.RepairIfWorn(cfg, say, ct); break;
+                    case BeforeRun.Materia: await Upkeep.ExtractIfReady(cfg, say, ct); break;
+                }
+                // Materia comes from the runs. What's bought or handed over by a retainer doesn't.
+                Goals.Tick(force: true, counting: step is BeforeRun.Gear or BeforeRun.Repair or BeforeRun.Materia);
+            }
+            finally { receiving = false; }
+        }
+    }
+
+    /// <summary>What's done after a run, in your order.</summary>
     private async Task Tidy(CancellationToken ct)
     {
         Action<string> say = s => Status = s;
-        await Belongings.Learn(cfg, protection, say, ct);
-        await Belongings.Open(cfg, protection, say, ct);
         Travel.Tickets = cfg.UseTickets;
-        if (cfg.EquipBest && (cfg.Desynth || cfg.TurnIn || cfg.Discard || cfg.StoreArmoire || cfg.StoreDresser)) await Upkeep.Equip(cfg, s => Status = s, ct);
-        await Storage.Run(cfg, protection, say, ct);                     // before anything that destroys gear
-        if (cfg.Desynth) Desynthesized += await Cleanup.Desynth.Run(cfg, protection, s => Status = s, ct);
-        if (await Belongings.Discard(cfg, protection, say, ct) is > 0 and var gone) RunLog.Add($"Discarded {gone} stack{(gone == 1 ? "" : "s")}");
-        await Cards.Run(cfg, protection, say, ct);
-        if (cfg.TurnIn && Inventory.FreeSlots() < cfg.TurnInBelowSlots && TurnIn.Worthwhile(protection))
+        bool dressed = false;
+        // An upgrade is safe once it's worn, so that comes before gear goes anywhere.
+        async Task Dress()
         {
-            int n = await TurnIn.Run(protection, s => Status = s, ct);
-            TurnedIn += n;
-            if (n == 0) throw new RunStopped("Nothing could be turned in, so runs stopped instead of going back and forth");
+            if (cfg.EquipBest && !dressed) await Upkeep.Equip(cfg, say, ct);
+            dressed = true;
+        }
+        foreach (var step in Order.After(cfg))
+        {
+            switch (step)
+            {
+                case AfterRun.Learn: await Belongings.Learn(cfg, protection, say, ct); break;
+                case AfterRun.Open:
+                    if (await Belongings.Open(cfg, protection, say, ct) > 0) dressed = false;
+                    break;
+                case AfterRun.Store when cfg.StoreArmoire || cfg.StoreDresser:
+                    await Dress();
+                    await Storage.Run(cfg, protection, say, ct);
+                    break;
+                case AfterRun.Desynth when cfg.Desynth:
+                    await Dress();
+                    Desynthesized += await Cleanup.Desynth.Run(cfg, protection, say, ct);
+                    break;
+                case AfterRun.Discard when cfg.Discard:
+                    await Dress();
+                    if (await Belongings.Discard(cfg, protection, say, ct) is > 0 and var gone) RunLog.Add($"Discarded {gone} stack{(gone == 1 ? "" : "s")}");
+                    break;
+                case AfterRun.Cards: await Cards.Run(cfg, protection, say, ct); break;
+                case AfterRun.TurnIn when cfg.TurnIn && (cfg.TurnInEveryRun || Inventory.FreeSlots() < cfg.TurnInBelowSlots):
+                    await Dress();
+                    // What it didn't take is remembered, so it doesn't go back and forth for that.
+                    if (TurnIn.Worthwhile(cfg, protection)) TurnedIn += await TurnIn.Run(cfg, protection, say, ct);
+                    break;
+                case AfterRun.Seals when Seals.Due(cfg): await Seals.Run(cfg, protection, say, ct); break;
+            }
         }
     }
 

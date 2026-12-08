@@ -25,6 +25,23 @@ public enum AtEnd { Nothing, LogOut, CloseGame, MultiMode, NightMode, ShutDown }
 public enum LeaveMode { RightAway, AfterWait, Myself }
 /// <summary>Who decides what the best gear is.</summary>
 public enum GearSource { Game, Gearsetter, Stylist }
+/// <summary>What's done after a run, in the usual order. Saved as numbers, so new ones go at the end.</summary>
+public enum AfterRun { Learn, Open, Store, Desynth, Discard, Cards, TurnIn, Seals }
+/// <summary>What's done before a run, in the usual order. Saved as numbers, so new ones go at the end.</summary>
+public enum BeforeRun { Commands, Shop, Retainers, Characters, Gear, Repair, Materia }
+
+/// <summary>Who sends retainers out.</summary>
+public enum RetainerWork { AutoRetainer, AetherDuty }
+/// <summary>What a retainer does next: the same venture, a quick one, or nothing.</summary>
+public enum VentureMode { Same, Quick, Collect }
+
+/// <summary>Buy something with seals until you have this many.</summary>
+[Serializable]
+public sealed class SealBuy
+{
+    public uint ItemId { get; set; }
+    public int Amount { get; set; } = 1;
+}
 
 /// <summary>Something in the world you picked, such as a mender.</summary>
 [Serializable]
@@ -107,6 +124,20 @@ public sealed class Configuration : IPluginConfiguration
     public int CrucibleEmpty { get; set; }
     public bool CrucibleShop { get; set; } = true;
     public bool CrucibleItems { get; set; } = true;
+    /// <summary>Bought and taken first, in this order (XBMItem rows).</summary>
+    public List<uint> CrucibleWanted { get; set; } = new();
+    /// <summary>Never bought, taken or used.</summary>
+    public HashSet<uint> CrucibleUnwanted { get; set; } = new();
+    /// <summary>Buy nothing that isn't in CrucibleWanted.</summary>
+    public bool CrucibleOnlyWanted { get; set; }
+    /// <summary>Sell what's in CrucibleUnwanted when there's a shop.</summary>
+    public bool CrucibleSell { get; set; } = true;
+    /// <summary>The best familiars first, by their number in the bestiary.</summary>
+    public List<uint> CrucibleOrder { get; set; } = new();
+    /// <summary>Familiars that are never added to the team.</summary>
+    public HashSet<uint> CrucibleHome { get; set; } = new();
+    /// <summary>Familiars that only fight when nobody else can.</summary>
+    public HashSet<uint> CrucibleBench { get; set; } = new();
     /// <summary>BossMod fights switched off by a route and not back on yet.</summary>
     public HashSet<string> ModulesOff { get; set; } = new();
     /// <summary>The small window shown while a run is going.</summary>
@@ -134,6 +165,9 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Potions and squadron manuals to keep up, numbered like Food.</summary>
     public HashSet<uint> Boosts { get; set; } = new();
     public int WaitBetween { get; set; }
+    /// <summary>The order between runs. Empty = the usual one. Read them through Cleanup.Order.</summary>
+    public List<AfterRun> AfterOrder { get; set; } = new();
+    public List<BeforeRun> BeforeOrder { get; set; } = new();
     /// <summary>Where to be between runs.</summary>
     public WaitPlace WaitAt { get; set; } = WaitPlace.Nowhere;
     /// <summary>Let Knightshopper buy what's on your list there.</summary>
@@ -141,8 +175,15 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Knightshopper's number for the currency. 7 is tomestones.</summary>
     public int ShopCurrency { get; set; } = 7;
     public int ShopEvery { get; set; } = 10;
-    /// <summary>Let AutoRetainer send retainers out again when they're back.</summary>
+    /// <summary>Send retainers out again when they're back.</summary>
     public bool Retainers { get; set; }
+    public RetainerWork RetainersBy { get; set; } = RetainerWork.AutoRetainer;
+    /// <summary>These are for when AetherDuty does it.</summary>
+    public VentureMode Ventures { get; set; } = VentureMode.Same;
+    public bool TakeGil { get; set; }
+    public bool EntrustDuplicates { get; set; }
+    /// <summary>Retainers that are left alone, by the game's number for them.</summary>
+    public HashSet<ulong> RetainersOut { get; set; } = new();
     /// <summary>Where the summoning bell is. Nowhere = the one in Bell.</summary>
     public WaitPlace BellAt { get; set; } = WaitPlace.Inn;
     public Spot? Bell { get; set; }
@@ -226,6 +267,17 @@ public sealed class Configuration : IPluginConfiguration
     public bool OnlyThisDutysLoot { get; set; } = true;
     /// <summary>Go and turn in once fewer than this many bag slots are free.</summary>
     public int TurnInBelowSlots { get; set; } = 20;
+    /// <summary>Go after every run, however much room there is.</summary>
+    public bool TurnInEveryRun { get; set; }
+    /// <summary>Turn in any gear in your bags, not only what the runs brought in. Doesn't change what's desynthesized or discarded.</summary>
+    public bool TurnInEverything { get; set; }
+    public bool SpendSeals { get; set; }
+    /// <summary>What to buy, the most important first.</summary>
+    public List<SealBuy> SealList { get; set; } = new();
+    /// <summary>Go once seals are at this percentage of what you can hold.</summary>
+    public int SealsFull { get; set; } = 80;
+    /// <summary>Never go below this many seals.</summary>
+    public int SealsKept { get; set; }
     public bool UseTickets { get; set; }
     /// <summary>Also clear drops the game put in the armoury chest.</summary>
     public bool ArmouryToo { get; set; }

@@ -112,8 +112,43 @@ internal static class Travel
         return 0;
     }
 
+    /// <summary>Parts of a city without an aetheryte of their own: the city's, and the shard by the markets.</summary>
+    private static readonly System.Collections.Generic.Dictionary<uint, (uint Aetheryte, uint City, uint Shard)> Districts = new()
+    {
+        [131] = (9, 130, 125), [133] = (2, 132, 26), [419] = (70, 418, 84),
+    };
+
+    /// <summary>Whether there's a way to come back to a place.</summary>
+    public static bool CanReach(uint territory) => AetheryteIn(territory) != 0 || Districts.TryGetValue(territory, out var d) && Ipc.LifestreamInstalled && CanTeleport(d.Aetheryte);
+
+    private static async Task ByAethernet((uint Aetheryte, uint City, uint Shard) way, uint territory, string what, CancellationToken ct)
+    {
+        if (!CanTeleport(way.Aetheryte)) throw new RunStopped($"There's no aetheryte to get to {what}");
+        await Teleport(way.Aetheryte, way.City, $"Didn't get to {what}", ct);
+        for (int i = 0; i < 3; i++)
+        {
+            await Wait.Must(() => GameUi.Ready && Crystal() != null, 30_000, $"Couldn't find the aetheryte on the way to {what}", ct);
+            await WalkTo(Crystal()!.Position, 8, "Couldn't reach the aetheryte", ct);
+            await Wait.Ms(500, ct);
+            if (!Ipc.Aethernet(way.Shard)) { await Wait.Ms(1500, ct); continue; }
+            await Wait.For(() => Ipc.LifestreamBusy, 5000, ct);
+            await Wait.Must(() => !Ipc.LifestreamBusy && GameUi.Ready, 60_000, $"Didn't get to {what}", ct);
+            if (Services.ClientState.TerritoryType == territory) return;
+        }
+        throw new RunStopped($"Lifestream didn't get to {what}");
+    }
+
+    /// <summary>The big one. Shards are the same kind of object, so it's told apart by its number.</summary>
+    private static Dalamud.Game.ClientState.Objects.Types.IGameObject? Crystal()
+    {
+        foreach (var o in Services.ObjectTable)
+            if (o.ObjectKind == Dalamud.Game.ClientState.Objects.Enums.ObjectKind.Aetheryte && Services.Data.GetExcelSheet<Lumina.Excel.Sheets.Aetheryte>().GetRowOrDefault(o.BaseId) is { IsAetheryte: true }) return o;
+        return null;
+    }
+
     public static async Task ToSpot(Spot s, float near, string what, CancellationToken ct)
     {
+        if (Services.ClientState.TerritoryType != s.Territory && Districts.TryGetValue(s.Territory, out var way)) await ByAethernet(way, s.Territory, what, ct);
         if (Services.ClientState.TerritoryType != s.Territory)
         {
             if (AetheryteIn(s.Territory) is not (> 0 and var a)) throw new RunStopped($"There's no aetheryte to get to {what}");

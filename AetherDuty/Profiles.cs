@@ -16,7 +16,7 @@ public static class Profiles
     private static readonly HashSet<string> Shared =
     [
         nameof(Configuration.Version), nameof(Configuration.Profiles), nameof(Configuration.KeptItems), nameof(Configuration.Routes), nameof(Configuration.PathsFolder),
-        nameof(Configuration.ModulesOff), nameof(Configuration.DrawEditedRoute), nameof(Configuration.DrawRunRoute), nameof(Configuration.Overlay),
+        nameof(Configuration.ModulesOff), nameof(Configuration.DrawEditedRoute), nameof(Configuration.DrawRunRoute), nameof(Configuration.Overlay), nameof(Configuration.RetainersOut),
     ];
 
     private static readonly List<PropertyInfo> Own = typeof(Configuration).GetProperties().Where(p => p.CanRead && p.CanWrite && !Shared.Contains(p.Name)).ToList();

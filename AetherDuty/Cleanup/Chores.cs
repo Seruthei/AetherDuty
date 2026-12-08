@@ -19,13 +19,14 @@ internal static class Chores
         new("gear", "Put on best gear", FontAwesomeIcon.Tshirt, "From where you chose under Before each run.", Others: ["equip"]),
         new("repair", "Repair", FontAwesomeIcon.Hammer, "The way you chose below, or by yourself if that's off."),
         new("materia", "Extract materia", FontAwesomeIcon.Gem, "From worn gear at 100% spiritbond.", Others: ["extract"]),
-        new("retainers", "Retainers", FontAwesomeIcon.Bell, "Goes to a summoning bell and lets AutoRetainer work.", Others: ["retainer"]),
+        new("retainers", "Retainers", FontAwesomeIcon.Bell, "Goes to a summoning bell and sends them out again, the way you chose below.", Others: ["retainer"]),
         new("shop", "Shopping", FontAwesomeIcon.ShoppingCart, "Has Knightshopper buy your list for the currency you chose.", Others: ["shopping"]),
         new("learn", "Learn unlocks", FontAwesomeIcon.BookOpen, "Cards, minions and so on you picked up since Start and don't have yet."),
         new("open", "Open coffers", FontAwesomeIcon.BoxOpen, "Gear coffers you picked up since Start.", Others: ["coffers"]),
         new("store", "Store gear", FontAwesomeIcon.Archive, "In the armoire, the glamour dresser or both, as chosen below. The armoire if neither is on."),
         new("desynth", "Desynthesize", FontAwesomeIcon.Recycle, "Destroys gear for good. The same pieces as after a run.", true, "desynthesize"),
         new("turnin", "Turn in gear", FontAwesomeIcon.Medal, "Gives gear to your Grand Company for good. The same pieces as after a run.", true, "deliver"),
+        new("seals", "Spend seals", FontAwesomeIcon.Award, "Buys what's on your list at your Grand Company, however many seals you have.", Others: ["spend"]),
         new("cards", "Sell cards", FontAwesomeIcon.Coins, "Triple Triad cards you've learned, however few there are.", true),
         new("discard", "Discard", FontAwesomeIcon.Trash, "Destroys what's on your discard list for good.", true),
     ];
@@ -69,12 +70,13 @@ internal static class Chores
         c.Retainers = key == "retainers";
         c.Shop = key == "shop";
         c.MultiMode = false;
+        if (key != "turnin") c.SpendSeals = key == "seals";
     });
 
     /// <summary>Why it can't be done now, or null. Takes what Settings made.</summary>
     public static string? Problem(Configuration c, string key)
     {
-        bool walks = key is "turnin" or "retainers" or "store" or "cards" || key == "repair" && c.Repair == RepairMode.Mender;
+        bool walks = key is "turnin" or "seals" or "retainers" or "store" or "cards" || key == "repair" && c.Repair == RepairMode.Mender;
         if (walks && !Ipc.NavInstalled) return "vnavmesh isn't installed or enabled (it does the walking)";
         if (c.KeepUpgrades && key is ("desynth" or "turnin" or "discard") && !Ipc.GearsetterInstalled) return "Keeping upgrades needs the Gearsetter plugin";
         return key switch
@@ -86,6 +88,7 @@ internal static class Chores
             "cards" => Cards.Problem(c),
             "desynth" => Desynth.Unlocked ? null : "Desynthesis isn't unlocked on this character",
             "turnin" => TurnIn.Problem(),
+            "seals" => Seals.Problem(c),
             "discard" => c.DiscardItems.Count == 0 ? "Your discard list is empty" : null,
             "barracks" when !Duty.Squadron.HasBarracks => "The barracks need a Grand Company",
             "gc" when TurnIn.NoCompany => "You aren't in a Grand Company",
@@ -104,6 +107,8 @@ internal static class Chores
         Shopping.Start();
         Storage.Start();
         Cards.Start();
+        TurnIn.Start();
+        Seals.Start();
         protection.Wake();
         var since = c.OnlyThisDutysLoot ? ". Only what you got since the last Start counts, as set under What's safe" : "";
         switch (key)
@@ -131,8 +136,12 @@ internal static class Chores
             case "desynth":
                 return await Desynth.Run(c, protection, status, ct) is > 0 and var d ? $"Desynthesized {Pieces(d)}" : "There's nothing to desynthesize" + since;
             case "turnin":
-                if (!TurnIn.Worthwhile(protection)) return "There's nothing to turn in, or no room for more seals" + since;
-                return await TurnIn.Run(protection, status, ct) is > 0 and var t ? $"Turned in {Pieces(t)}" : throw new RunStopped("Nothing could be turned in");
+                if (!TurnIn.Worthwhile(c, protection)) return "There's nothing to turn in, or no room for more seals" + (c.TurnInEverything ? "" : since);
+                return await TurnIn.Run(c, protection, status, ct) is > 0 and var t ? $"Turned in {Pieces(t)}" : throw new RunStopped("Nothing could be turned in");
+            case "seals":
+                if (!Seals.CanBuy(c)) return "There's nothing on your list you need, can pay for and have room for";
+                int purchases = await Seals.Run(c, protection, status, ct);
+                return Done("spending seals", Seals.GaveUp || purchases == 0);
             case "cards":
                 await Cards.Run(c, protection, status, ct);
                 return Done("selling cards", Cards.GaveUp);
@@ -141,7 +150,7 @@ internal static class Chores
                 try { return await Belongings.Discard(c, protection, status, ct) is > 0 and var g ? $"Discarded {g} stack{(g == 1 ? "" : "s")}" : "There's nothing to discard" + since; }
                 finally { protection.DiscardNow = false; }
             case "retainers":
-                if (!Ipc.RetainersReady) return "None of your retainers are back yet";
+                if (!Retainers.Ready(c)) return "None of your retainers are back yet";
                 await Retainers.Run(c, status, ct);
                 return Done("with your retainers", Retainers.GaveUp);
             case "shop":

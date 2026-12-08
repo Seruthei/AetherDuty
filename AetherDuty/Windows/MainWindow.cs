@@ -29,6 +29,7 @@ public sealed class MainWindow : AppWindow
     private Page page = Page.Run;
     private string dutySearch = "", lootSearch = "";
     private readonly SettingsForm form = new();
+    private readonly Lists lists;
     private bool onlyMine = true;
     private List<string> problems = [];
     private long nextCheck;
@@ -36,7 +37,7 @@ public sealed class MainWindow : AppWindow
 
     public MainWindow(Configuration cfg, Catalog catalog, LootTables loot, Session session, RoutesPage routes, RouteUpdates updates, RouteRecorder recorder, ReportPage report)
         : base("AetherDuty", "AetherDutyMain", new Vector2(980, 680), new Vector2(760, 440)) =>
-        (this.cfg, this.catalog, this.loot, this.session, this.routes, this.updates, this.recorder, this.report) = (cfg, catalog, loot, session, routes, updates, recorder, report);
+        (this.cfg, this.catalog, this.loot, this.session, this.routes, this.updates, this.recorder, this.report, lists) = (cfg, catalog, loot, session, routes, updates, recorder, report, new Lists(cfg));
 
     public void OpenReport()
     {
@@ -285,11 +286,15 @@ public sealed class MainWindow : AppWindow
         }
         bool shop = cfg.CrucibleShop, use = cfg.CrucibleItems;
         if (Widgets.ToggleRow("Buy things in the board's shops", ref shop)) Set(() => cfg.CrucibleShop = shop);
-        Widgets.Tip("With the tokens from the board, never gil. A potion first, then the best gear, then more potions and feed.");
+        Widgets.Tip("With the tokens from the board, never gil. What's on your list first, then a potion, the best gear, more potions and feed.");
         if (Widgets.ToggleRow("Use items", ref use)) Set(() => cfg.CrucibleItems = use);
-        Widgets.Tip("Potions when you're low, and the rest in fights that are long or have many enemies.");
-        Widgets.Muted("Your picks for a fight are kept, and filled up with your strongest familiars. A suspended board is never erased.");
+        Widgets.Tip("Potions when you're low, a Blessed Horn when a familiar is down, and the rest in fights that are long or have many enemies.");
+        Widgets.Muted((CrucibleTiers.Of(cfg).ForFights ? "Your best familiars fight, as listed below." : "Your picks for a fight are kept, and filled up with your strongest familiars.") + " A suspended board is never erased.");
+        if (Widgets.Fold("Gear and items I want", false, Summary((cfg.CrucibleWanted.Count, "wanted"), (cfg.CrucibleUnwanted.Count, "never"))) && lists.Items()) Set(() => { });
+        if (Widgets.Fold("My best familiars", false, Summary((cfg.CrucibleOrder.Count, "listed"), (cfg.CrucibleBench.Count, "last resort"), (cfg.CrucibleHome.Count, "staying home"))) && lists.Familiars()) Set(() => { });
     }
+
+    private static string Summary(params (int Count, string What)[] parts) => string.Join(", ", parts.Where(p => p.Count > 0).Select(p => $"{p.Count} {p.What}")) is { Length: > 0 } s ? s : "AetherDuty chooses";
 
     private void VariantOptions()
     {
@@ -821,13 +826,33 @@ public sealed class MainWindow : AppWindow
         form.Section("Retainers", FontAwesomeIcon.Bell, () =>
         {
             form.Toggle("Send my retainers out again when they're back", cfg.Retainers, v => cfg.Retainers = v,
-                        "Goes to a summoning bell and switches AutoRetainer on until it's done, then off again. Choose which retainers take part in AutoRetainer.");
+                        cfg.RetainersBy == RetainerWork.AetherDuty ? "Goes to a summoning bell, collects what they found and sends them out again."
+                        : "Goes to a summoning bell and switches AutoRetainer on until it's done, then off again. Choose which retainers take part in AutoRetainer.");
             WaitPlace[] bells = [WaitPlace.Inn, WaitPlace.House, WaitPlace.SharedHouse, WaitPlace.FreeCompany, WaitPlace.Apartment, WaitPlace.Nowhere];
             if (cfg.Retainers)
             {
-                form.Select("Summoning bell", Math.Max(0, Array.IndexOf(bells, cfg.BellAt)), v => cfg.BellAt = bells[v], ["Inn room", "My house", "Shared house", "Free company house", "Apartment", "One I pick"],
+                form.Choice("Done by", (int)cfg.RetainersBy, v => cfg.RetainersBy = (RetainerWork)v, ["AutoRetainer", "AetherDuty"],
+                            "AetherDuty's own way doesn't need the AutoRetainer plugin. Other characters and submersibles still do.", sub: true);
+                if (cfg.RetainersBy == RetainerWork.AetherDuty)
+                {
+                    form.Choice("Next venture", (int)cfg.Ventures, v => cfg.Ventures = (VentureMode)v, ["Same again", "Quick", "None"],
+                                cfg.Ventures switch { VentureMode.Same => "Repeats what each retainer just did. One without a venture is left alone.", VentureMode.Quick => "Quick Exploration, also for retainers without a venture.", _ => "Only collects what they found." }, sub: true);
+                    form.Toggle("Take their gil", cfg.TakeGil, v => cfg.TakeGil = v, "Moves it to you whenever a retainer is sent out again.", sub: true);
+                    form.Toggle("Give them duplicates", cfg.EntrustDuplicates, v => cfg.EntrustDuplicates = v, "The game's own Entrust Duplicates: moves items to a retainer who already has some. It doesn't know about your keep list.", sub: true);
+                    form.Custom("which retainers take part", lists.WhichRetainers);
+                }
+                int city = cfg.BellAt == WaitPlace.Nowhere ? Retainers.City(cfg.Bell) : -1;
+                form.Select("Summoning bell", city >= 0 ? bells.Length + city : Math.Max(0, Array.IndexOf(bells, cfg.BellAt)), v =>
+                            {
+                                if (v >= bells.Length) (cfg.BellAt, cfg.Bell) = (WaitPlace.Nowhere, Retainers.Cities[v - bells.Length]);
+                                else
+                                {
+                                    cfg.BellAt = bells[v];
+                                    if (Retainers.City(cfg.Bell) >= 0) cfg.Bell = null;
+                                }
+                            }, ["Inn room", "My house", "Shared house", "Free company house", "Apartment", "One I pick", .. Retainers.Cities.Select(c => Travel.PlaceName(c.Territory))],
                             "One that's already close by is used first. If yours can't be reached, it goes to an inn.", sub: true);
-                if (cfg.BellAt == WaitPlace.Nowhere) SpotRow("My bell", cfg.Bell, "None yet", "Forget it", s => cfg.Bell = s, Retainers.IsBell, "Target a summoning bell in the game first.");
+                if (cfg.BellAt == WaitPlace.Nowhere && city < 0) SpotRow("My bell", cfg.Bell, "None yet", "Forget it", s => cfg.Bell = s, Retainers.IsBell, "Target a summoning bell in the game first.");
             }
             form.Toggle("Look after my other characters too", cfg.MultiMode, v => cfg.MultiMode = v,
                         "Every so often, AutoRetainer logs in to your other characters with its multi mode. Lifestream then brings you back to this one, and the runs go on.");
@@ -852,6 +877,7 @@ public sealed class MainWindow : AppWindow
             form.Text("Commands between runs", cfg.CommandsBetween, v => cfg.CommandsBetween = v);
             form.Text("Commands when done", cfg.CommandsAtEnd, v => cfg.CommandsAtEnd = v);
         }, open: false);
+        form.Section("Order", FontAwesomeIcon.ListOl, () => form.Custom("order of chores first last before after", lists.Steps), open: false);
         form.Section("Coffers and unlocks", FontAwesomeIcon.BoxOpen, () =>
         {
             form.Toggle("Open gear coffers", cfg.OpenCoffers, v => cfg.OpenCoffers = v, "Many give gear for the job you're on. Keep a coffer in the loot table to save it for another job.");
@@ -882,8 +908,22 @@ public sealed class MainWindow : AppWindow
         });
         form.Section("Grand Company", FontAwesomeIcon.Medal, () =>
         {
-            form.Toggle("Turn gear in to my Grand Company", cfg.TurnIn, v => cfg.TurnIn = v, "Gives the gear away for good. Goes there with Lifestream when your bags fill up, and stops before seals would be wasted.");
-            if (cfg.TurnIn) form.Number("Go when this many bag slots are left", cfg.TurnInBelowSlots, v => cfg.TurnInBelowSlots = v, 6, 140, sub: true);
+            form.Toggle("Turn gear in to my Grand Company", cfg.TurnIn, v => cfg.TurnIn = v, "Gives the gear away for good. Goes there with Lifestream, and stops before seals would be wasted.");
+            if (cfg.TurnIn)
+            {
+                form.Choice("When to go", cfg.TurnInEveryRun ? 0 : 1, v => cfg.TurnInEveryRun = v == 0, ["After every run", "When bags fill up"], sub: true);
+                if (!cfg.TurnInEveryRun) form.Number("Go when fewer bag slots than this are free", cfg.TurnInBelowSlots, v => cfg.TurnInBelowSlots = v, 6, 140, sub: true);
+            }
+            form.Toggle("Turn in all gear in my bags", cfg.TurnInEverything, v => cfg.TurnInEverything = v,
+                        "Also what you had before Start and what retainers bring, not only drops from your runs. Also counts for the Turn in gear button.");
+            if (cfg.TurnInEverything) form.Note("Green, blue and purple gear in your bags will go. Only what's listed under What's safe stays.", Theme.Amber);
+            form.Toggle("Spend seals", cfg.SpendSeals, v => cfg.SpendSeals = v, "Buys what's on your list. Also when there's gear left to turn in but no room for its seals.");
+            if (cfg.SpendSeals)
+            {
+                form.Slider("Go when seals are this full", cfg.SealsFull, v => cfg.SealsFull = v, 5, 100, Cleanup.Seals.Most > 0 ? $"That's {(long)Cleanup.Seals.Most * cfg.SealsFull / 100:N0} of the {Cleanup.Seals.Most:N0} you can hold." : null, format: "%d%%", sub: true);
+                form.Number("Seals to keep", cfg.SealsKept, v => cfg.SealsKept = v, 0, 200_000, step: 1000, sub: true);
+                form.Custom("seal shop list buy ventures", lists.Shopping);
+            }
             form.Toggle("Travel with aetheryte tickets", cfg.UseTickets, v => cfg.UseTickets = v, "Uses your Grand Company's tickets to get there while you have any, also for the mender.");
             if (cfg.Desynth && cfg.TurnIn)
                 form.Note(cfg.DesynthOnlyForExp
@@ -919,7 +959,7 @@ public sealed class MainWindow : AppWindow
         form.Button($"{label}: {(now == null ? none : "in " + Travel.PlaceName(now.Territory))}", "Use my target", () =>
         {
             uint here = Services.ClientState.TerritoryType;
-            if (Travel.AetheryteIn(here) == 0) { Toasts.Show("There's no aetheryte to come back here with, so this one can't be used", Theme.Amber); return; }
+            if (!Travel.CanReach(here)) { Toasts.Show("There's no way to teleport back here, so this one can't be used", Theme.Amber); return; }
             set(new Spot { Territory = here, Id = target!.BaseId, X = target.Position.X, Y = target.Position.Y, Z = target.Position.Z });
             cfg.Save();
         }, ok ? null : how, ok, sub: true);

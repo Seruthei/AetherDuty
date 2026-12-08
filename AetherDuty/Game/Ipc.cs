@@ -171,6 +171,9 @@ internal static class Ipc
         return true;
     });
 
+    /// <summary>To a shard of the city you're in, by its number in the Aetheryte sheet. You have to stand by an aetheryte.</summary>
+    public static bool Aethernet(uint shard) => Try("Lifestream aethernet", () => Services.PluginInterface.GetIpcSubscriber<uint, bool>("Lifestream.AethernetTeleportById").InvokeFunc(shard));
+
     /// <summary>To an inn room. The number would pick a certain inn; without one Lifestream chooses.</summary>
     public static bool LifestreamInn() => Try("Lifestream inn", () =>
     {
@@ -226,6 +229,12 @@ internal static class Ipc
     public static bool SetMultiMode(bool on) => Try("AutoRetainer multi mode " + on, () =>
     {
         Services.PluginInterface.GetIpcSubscriber<bool, object>("AutoRetainer.SetMultiModeEnabled").InvokeAction(on);
+        return true;
+    });
+    /// <summary>Keeps AutoRetainer from doing anything at a bell. True when it changed something, so it can be changed back.</summary>
+    public static bool HushAutoRetainer(bool on) => AutoRetainerInstalled && Ask("AutoRetainer.GetSuppressed") != on && Try("AutoRetainer suppress", () =>
+    {
+        Services.PluginInterface.GetIpcSubscriber<bool, object>("AutoRetainer.SetSuppressed").InvokeAction(on);
         return true;
     });
     public static void AutoRetainerAbort() => Do("AutoRetainer.PluginState.AbortAllTasks");

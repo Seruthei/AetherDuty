@@ -80,15 +80,19 @@ internal static class Crucible
         {
             status("Putting your Crucible team together");
             int size = TeamSize(d.Id);
+            var tiers = CrucibleTiers.Of(cfg);
             if (cfg.CrucibleTeam == CrucibleTeam.Lowest)
             {
                 await ReadRanks(board, size, status, ct);
-                var who = ToLevel(ranks, Math.Max(3, size - cfg.CrucibleEmpty), cfg.CrucibleStrong);
+                var who = ToLevel(ranks, Math.Max(3, size - cfg.CrucibleEmpty), cfg.CrucibleStrong, tiers);
                 if (who.Count == 0) throw new RunStopped("Couldn't read which familiars you have. Choose another team for the Crucible");
                 status("Putting your Crucible team together");
                 await Assemble(who.Count, who, ct);
             }
-            else await Assemble(size, cfg.CrucibleTeam == CrucibleTeam.Picks ? cfg.CrucibleFamiliars : null, ct);
+            else if (cfg.CrucibleTeam == CrucibleTeam.Picks) await Assemble(size, cfg.CrucibleFamiliars, ct);
+            else if (!tiers.ForTeam) await Assemble(size, null, ct);
+            // One that can't be told apart would look like it isn't wanted. Assemble stops for that, so it's left to it.
+            else if (CrucibleBoard.Team() is var now && now.Count < size) await Assemble(size, tiers.Fill(now.Select(f => f.Number), await Caught(ct), size), ct);
         }
         if (CrucibleBoard.Team().Count == 0) throw new RunStopped("Your Crucible team is empty. Put one together at Lauda first");
         if (cfg.CrucibleDegree >= 0 && DegreesUnlocked)
@@ -140,10 +144,11 @@ internal static class Crucible
     private static (ulong Character, int Board) ranksOf;
 
     /// <summary>The strongest few to win the fights, then the lowest ranks. The first ones in the bestiary go first when they're equal.</summary>
-    public static HashSet<uint> ToLevel(Dictionary<uint, int> ranks, int size, int strong)
+    public static HashSet<uint> ToLevel(Dictionary<uint, int> ranks, int size, int strong, CrucibleTiers tiers)
     {
-        var res = ranks.Where(r => r.Value > 0).OrderByDescending(r => r.Value).ThenBy(r => r.Key).Take(Math.Min(strong, size)).Select(r => r.Key).ToHashSet();
-        foreach (var r in ranks.OrderBy(r => r.Value).ThenBy(r => r.Key))
+        var all = ranks.Where(r => !tiers.Home.Contains(r.Key)).ToList();
+        var res = all.Where(r => r.Value > 0).OrderBy(r => tiers.Bench.Contains(r.Key)).ThenBy(r => tiers.Place(r.Key)).ThenByDescending(r => r.Value).ThenBy(r => r.Key).Take(Math.Min(strong, size)).Select(r => r.Key).ToHashSet();
+        foreach (var r in all.OrderBy(r => r.Value).ThenBy(r => r.Key))
             if (res.Count < size) res.Add(r.Key);
         return res;
     }
@@ -250,6 +255,20 @@ internal static class Crucible
         return true;
     }
 
+    /// <summary>Everyone you've caught.</summary>
+    private static async Task<HashSet<uint>> Caught(CancellationToken ct)
+    {
+        await OpenBook(ct);
+        var res = new HashSet<uint>();
+        for (uint left = Bestiary().Pages; left > 0; left--)
+        {
+            res.UnionWith(Bestiary().Caught.Select(c => c.Number));
+            if (left == 1 || !await NextPage(ct)) break;
+        }
+        await CloseBook(ct);
+        return res;
+    }
+
     private static async Task CloseBook(CancellationToken ct)
     {
         GameUi.Fire(Book, 0);
@@ -308,7 +327,9 @@ internal sealed class CrucibleBoard(Configuration cfg, Func<bool> completed, Act
     private string window = "";
     private long next, acted = -10_000, resultSince = -1;
     private int answers;
-    private readonly CrucibleItems items = new();
+    private readonly CrucibleItems items = new(cfg);
+    private readonly HashSet<uint> unsold = [];
+    private (uint Id, int Count) sale;
     private uint feed;
     private long fedAt = -60_000;
 
@@ -358,7 +379,7 @@ internal sealed class CrucibleBoard(Configuration cfg, Func<bool> completed, Act
             // A new window gets a moment to fill in.
             // Feeding is an errand in between: what was tried in the shop still counts after it.
             if (window == "feed") feed = 0;
-            else if (now != "feed") tried.Clear();
+            else if (now != "feed") { tried.Clear(); unsold.Clear(); sale = default; }
             (window, resting, answers) = (now, null, 0);
             fed.Clear();
             if (now.Length > 0) next = Pause.Now + 700;
@@ -368,7 +389,7 @@ internal sealed class CrucibleBoard(Configuration cfg, Func<bool> completed, Act
         {
             case "result": Result(); break;
             case "fight": Fight(); break;
-            case "": if (cfg.CrucibleItems) items.Tick(); break;
+            case "": if (cfg.CrucibleItems) items.Tick(seen); break;
             case "feed": Feed(); break;
             case "shop": Shop(); break;
             case "treasure": Treasure(); break;
@@ -391,14 +412,18 @@ internal sealed class CrucibleBoard(Configuration cfg, Func<bool> completed, Act
             .Select(e => new Familiar(e.index, e.Name?.TextValue ?? "", e.Rank, e.HP, e.MaxHP, e.SelectionIndex < 3) { Number = e.Number, Hungry = e.FedCurrent < e.FedMax }).ToList();
     }
 
-    /// <summary>Who to click next so that three familiars that can fight are picked, or null when that's done. Keeps your own picks.</summary>
-    public static Familiar? NextPick(List<Familiar> team, HashSet<int> tried)
+    /// <summary>
+    /// Who to click next so that three familiars that can fight are picked, or null when that's done. Keeps your own picks, unless you made
+    /// a list of who's best: then those go.
+    /// </summary>
+    public static Familiar? NextPick(List<Familiar> team, HashSet<int> tried, CrucibleTiers tiers)
     {
         if (team.Find(f => f.Picked && !f.Alive && !tried.Contains(f.Index)) is { } down) return down;
-        if (team.Count(f => f.Picked) >= 3) return null;
         // One that's nearly down is the last choice, however strong it is.
-        return team.Where(f => f.Alive && !f.Picked && !tried.Contains(f.Index))
-            .OrderByDescending(f => f.Health > 0.3f).ThenByDescending(f => f.Rank).ThenByDescending(f => f.Hp).FirstOrDefault();
+        var can = team.Where(f => f.Alive && (f.Picked || !tried.Contains(f.Index)))
+            .OrderBy(f => tiers.Bench.Contains(f.Number)).ThenByDescending(f => f.Health > 0.3f).ThenBy(f => tiers.Place(f.Number)).ThenByDescending(f => f.Rank).ThenByDescending(f => f.Hp).ToList();
+        if (tiers.ForFights && can.Skip(3).FirstOrDefault(f => f.Picked && !tried.Contains(f.Index)) is { } worse) return worse;
+        return team.Count(f => f.Picked) >= 3 ? null : can.Find(f => !f.Picked);
     }
 
     /// <summary>The two worst off get the rest. One that's knocked out can't be helped here.</summary>
@@ -410,7 +435,7 @@ internal sealed class CrucibleBoard(Configuration cfg, Func<bool> completed, Act
         var team = Team();
         if (team.Count == 0) return;
         if (!team.Exists(f => f.Alive)) { hold("every familiar is knocked out"); return; }
-        if (NextPick(team, tried) is { } f)
+        if (NextPick(team, tried, CrucibleTiers.Of(cfg)) is { } f)
         {
             tried.Add(f.Index);
             GameUi.Fire("XBMPetParty", 1, f.Index);
@@ -446,7 +471,9 @@ internal sealed class CrucibleBoard(Configuration cfg, Func<bool> completed, Act
     /// <summary>Feed is eaten at once, so the game asks who gets it.</summary>
     private void Feed()
     {
-        var eater = Team().Where(f => f.Alive && f.Hungry && !fed.Contains(f.Index) && CrucibleItems.Suits(feed, f.Number)).OrderByDescending(f => f.Rank).ThenByDescending(f => f.Hp).FirstOrDefault();
+        var tiers = CrucibleTiers.Of(cfg);
+        var eater = Team().Where(f => f.Alive && f.Hungry && !fed.Contains(f.Index) && CrucibleItems.Suits(feed, f.Number))
+            .OrderBy(f => tiers.Bench.Contains(f.Number)).ThenBy(f => tiers.Place(f.Number)).ThenByDescending(f => f.Rank).ThenByDescending(f => f.Hp).FirstOrDefault();
         if (eater != null)
         {
             fed.Add(eater.Index);
@@ -466,11 +493,14 @@ internal sealed class CrucibleBoard(Configuration cfg, Func<bool> completed, Act
 
     private unsafe void Shop()
     {
+        var w = new ReaderXBMContentsItemShop(GameUi.Get("XBMContentsItemShop"));
+        // First, so that it makes room and pays for something better.
+        if (cfg.CrucibleSell && cfg.CrucibleUnwanted.Count > 0 && Sell(w.ItemEntriesValid.Select(i => i.Id).ToList(), w.OwnedEntriesOwned.Select(g => g.Id).ToList())) return;
         if (cfg.CrucibleShop)
         {
-            var w = new ReaderXBMContentsItemShop(GameUi.Get("XBMContentsItemShop"));
             var stock = w.StockEntries.Where(s => s.Listed && !s.Bought && !tried.Contains(s.purchaseIndex)).Select(s => new CrucibleItems.Offer(s.purchaseIndex, s.Item, s.Price)).ToList();
-            if (CrucibleItems.NextBuy(stock, w.Coins, w.ItemEntriesValid.Select(i => i.Id).ToList(), w.OwnedEntriesOwned.Select(g => g.Id).ToHashSet(), f => seen.Exists(t => t.Alive && t.Hungry && CrucibleItems.Suits(f, t.Number))) is { } buy)
+            if (CrucibleItems.NextBuy(stock, w.Coins, w.ItemEntriesValid.Select(i => i.Id).ToList(), w.OwnedEntriesOwned.Select(g => g.Id).ToHashSet(), 
+                    f => seen.Exists(t => t.Alive && t.Hungry && CrucibleItems.Suits(f, t.Number)), cfg.CrucibleItems && seen.Exists(t => !t.Alive), CrucibleWishes.Of(cfg)) is { } buy)
             {
                 tried.Add(buy.Index);
                 Taking(buy.Item);
@@ -482,13 +512,27 @@ internal sealed class CrucibleBoard(Configuration cfg, Func<bool> completed, Act
         if (GameUi.Click("XBMContentsItemShop", LeaveShop)) Did("Leaving the shop", 1500);
     }
 
+    /// <summary>Sells one thing you never want. False when there's nothing left to sell.</summary>
+    private bool Sell(List<uint> have, List<uint> gear)
+    {
+        // It's still there, so the shop doesn't take it.
+        if (sale.Id != 0 && have.Concat(gear).Count(i => i == sale.Id) >= sale.Count && unsold.Add(sale.Id)) RunLog.Add($"Crucible: couldn't sell {CrucibleItems.Name(sale.Id)}", LogKind.Warning);
+        sale = default;
+        uint id = have.Concat(gear).FirstOrDefault(i => cfg.CrucibleUnwanted.Contains(i) && !unsold.Contains(i));
+        if (id == 0) return false;
+        sale = (id, have.Concat(gear).Count(i => i == id));
+        if (CrucibleGame.Sell(id, gear.Contains(id))) Did($"Selling {CrucibleItems.Name(id)}", 1500);
+        return true;
+    }
+
     /// <summary>Takes the best thing there's room for, then leaves.</summary>
     private unsafe void Treasure()
     {
         var w = new ReaderXBMContentsTreasure(GameUi.Get("XBMContentsTreasure"));
         var gear = w.OwnedEntriesOwned.Select(g => g.Id).ToHashSet();
         var have = w.ItemEntriesValid.Select(i => i.Id).ToList();
-        foreach (var c in w.TreasureChoices.Where(c => c.Item != 0 && !c.Bought && !tried.Contains(c.treasureIndex) && CrucibleItems.Fits(c.Item, have, gear)).OrderByDescending(c => CrucibleItems.Value(c.Item, have)))
+        var wishes = CrucibleWishes.Of(cfg);
+        foreach (var c in w.TreasureChoices.Where(c => c.Item != 0 && !c.Bought && !tried.Contains(c.treasureIndex) && CrucibleItems.Fits(c.Item, have, gear, wishes)).OrderByDescending(c => CrucibleItems.Value(c.Item, have, wishes)))
         {
             tried.Add(c.treasureIndex);
             Taking(c.Item);
@@ -511,7 +555,8 @@ internal sealed class CrucibleBoard(Configuration cfg, Func<bool> completed, Act
         }
         var gear = w.OwnedEntriesOwned.Select(g => g.Id).ToHashSet();
         var have = w.ItemEntriesValid.Select(i => i.Id).ToList();
-        foreach (var c in w.LootChoices.Where(c => c.Item != 0 && !c.Taken && !tried.Contains(c.lootIndex) && CrucibleItems.Fits(c.Item, have, gear)).OrderByDescending(c => CrucibleItems.Value(c.Item, have)))
+        var wishes = CrucibleWishes.Of(cfg);
+        foreach (var c in w.LootChoices.Where(c => c.Item != 0 && !c.Taken && !tried.Contains(c.lootIndex) && CrucibleItems.Fits(c.Item, have, gear, wishes)).OrderByDescending(c => CrucibleItems.Value(c.Item, have, wishes)))
         {
             tried.Add(c.lootIndex);
             Taking(c.Item);

@@ -28,12 +28,25 @@ internal static class Upkeep
         [3] = (130, 1004416, new(32.9f, 7.0f, -81.3f)),
     };
 
-    public static async Task Run(Configuration cfg, Action<string> status, CancellationToken ct)
+    /// <summary>Repairs, if it's time for them.</summary>
+    public static async Task RepairIfWorn(Configuration cfg, Action<string> status, CancellationToken ct)
+    {
+        if (cfg.Repair == RepairMode.Off) return;
+        await Wait.Must(() => GameUi.Ready && !GameUi.InCombat, 60_000, "Your character is busy", ct);
+        if (LowestCondition() < cfg.RepairBelow) await Repair(cfg, status, ct);
+    }
+
+    public static async Task ExtractIfReady(Configuration cfg, Action<string> status, CancellationToken ct)
+    {
+        if (!cfg.ExtractMateria) return;
+        await Wait.Must(() => GameUi.Ready && !GameUi.InCombat, 60_000, "Your character is busy", ct);
+        if (ReadyForMateria() > 0) await Extract(status, ct);
+    }
+
+    /// <summary>Food, potions and manuals. Last, so that their time isn't spent on anything else.</summary>
+    public static async Task Supplies(Configuration cfg, Action<string> status, CancellationToken ct)
     {
         await Wait.Must(() => GameUi.Ready && !GameUi.InCombat, 60_000, "Your character is busy", ct);
-        if (cfg.EquipBest) await Equip(cfg, status, ct);
-        if (cfg.Repair != RepairMode.Off && LowestCondition() < cfg.RepairBelow) await Repair(cfg, status, ct);
-        if (cfg.ExtractMateria && ReadyForMateria() > 0) await Extract(status, ct);
         if (cfg.Food != 0 && MinutesFed() < cfg.FoodMinutes) await Eat(cfg.Food, status, ct);
         foreach (var b in Boosts().Where(b => cfg.Boosts.Contains(b.Id) && Minutes(BoostStatus(b.Id)) < 5).ToList())
         {
@@ -51,7 +64,7 @@ internal static class Upkeep
     {
         if (cfg.EquipBest && GearProblem(cfg) is { } gear) return gear;
         if (cfg.Repair != RepairMode.Mender) return null;
-        if (cfg.Mender is { } m) return Services.ClientState.TerritoryType == m.Territory || Travel.AetheryteIn(m.Territory) != 0 ? null : "There's no aetheryte to get to the mender you picked";
+        if (cfg.Mender is { } m) return Services.ClientState.TerritoryType == m.Territory || Travel.CanReach(m.Territory) ? null : "There's no aetheryte to get to the mender you picked";
         if (!Menders.ContainsKey(PlayerState.Instance()->GrandCompany)) return "Repairs at a mender need a Grand Company, since AetherDuty uses the mender in its city";
         return Ipc.LifestreamInstalled ? null : "Repairs at a mender need the Lifestream plugin to get there";
     }

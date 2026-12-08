@@ -16,7 +16,7 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
 - Optional:
   - Wrath Combo or Rotation Solver: attacks instead of BossMod
   - Lifestream: travels to your Grand Company, inns and houses, and between characters
-  - AutoRetainer: looks after your retainers and other characters
+  - AutoRetainer: looks after your other characters, and your retainers if you don't want AetherDuty to do that
   - Gearsetter: knows which gear is an upgrade, so it can be kept or put on
   - Stylist: chooses your best gear instead of the game
   - GlamourLog: stores gear in the glamour dresser
@@ -40,18 +40,24 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
 - **Ways in:** Duty Support, Trust, Squadron, unsynced, variant dungeons, Hall of the Novice, Beastmaster's Crucible and the
   Duty Finder. The Duty Finder can match you with other players, who may notice automated play.
 - **The Crucible:** choose the degree and the team, or leave both as you set them in the game. It picks who fights, rests, shops
-  with the board's tokens and uses items. It can also bring your lowest ranks along to level them. It never erases a suspended board.
+  with the board's tokens and uses items. It can also bring your lowest ranks along to level them. List the gear, items and
+  familiars you want first or never. It never erases a suspended board.
 - **Pausing:** take over whenever you like. Resume carries on from where you're standing. If it gets stuck, it pauses and
   says why.
 - **Loot:** drops for each boss and coffer, with chances where they're known. Keep an item, or stop after a number of them.
 - **Loot rolls:** need, greed or pass for you. Items you keep or have a goal for, and unlocks you don't have yet, get the best
   roll. If you use LazyLoot, turn off its automatic rolling first.
 - **Between runs:** best gear, repairs, materia, food, potions, desynthesis, Expert Delivery, and your own chat commands. It can
-  also open gear coffers, learn new cards, minions and music, sell spare cards, and discard items you put on a list.
+  also open gear coffers, learn new cards, minions and music, sell spare cards, and discard items you put on a list. You can
+  change the order.
+- **Grand Company:** turns gear in after every run or when your bags fill up, and spends seals on what's on your list. Normally that's
+  only drops from your runs. **Turn in all gear in my bags** includes what you already had. Items you keep stay safe either way.
 - **Right now:** do most of those things one at a time, or travel to an inn, a house or your Grand Company, with a button or a command.
 - **Storing gear:** in the armoire or the glamour dresser. GlamourLog chooses what goes in the dresser, so your keep list doesn't
   apply there.
-- **Retainers and other characters:** lets AutoRetainer look after them between runs, then carries on.
+- **Retainers:** collects what they found and sends them out again between runs, by itself or with AutoRetainer. It can also take
+  their gil and give them duplicates. Giving duplicates doesn't follow your keep list.
+- **Other characters:** lets AutoRetainer look after them between runs, then carries on.
 - **Shopping:** lets Knightshopper buy what's on your list every few runs. What it buys isn't desynthesized, turned in or discarded
   for the rest of those runs.
 - **Waiting:** at an inn, a house or your squadron's barracks.

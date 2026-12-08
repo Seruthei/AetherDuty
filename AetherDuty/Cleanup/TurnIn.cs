@@ -48,11 +48,52 @@ internal static class TurnIn
         return (int)inv->GetMaxCompanySeals(gc) - (int)inv->GetCompanySeals(gc);
     }
 
-    public static unsafe bool Worthwhile(Protection p) => SealRoom() > 1500 && p.Candidates(Protection.CanTurnIn).Count > 0;
+    public static Vector3 Stand(byte company) => Officers[company].Stand;
 
-    public static async Task<int> Run(Protection protection, Action<string> status, CancellationToken ct)
+    /// <summary>What the officer didn't take, so that nobody goes there again just for that.</summary>
+    private static readonly HashSet<uint> notTaken = [];
+    private static bool saidFull;
+
+    public static void Start()
+    {
+        notTaken.Clear();
+        saidFull = false;
+    }
+
+    /// <summary>Seals for a piece, with the most a bonus can add.</summary>
+    private static int Worth(uint id) =>
+        Services.Data.GetExcelSheet<Lumina.Excel.Sheets.Item>().GetRowOrDefault(id) is { } i && Services.Data.GetExcelSheet<Lumina.Excel.Sheets.GCSupplyDutyReward>().GetRowOrDefault(i.LevelItem.RowId) is { } r
+            ? (int)Math.Ceiling(r.SealsExpertDelivery * 1.2) : 0;
+
+    /// <summary>There's something to turn in, and room for its seals, or a way to make room.</summary>
+    public static bool Worthwhile(Configuration cfg, Protection p)
+    {
+        var gear = p.ToTurnIn().Select(b => b.ItemId).Where(id => !notTaken.Contains(id)).ToList();
+        if (gear.Count == 0) return false;
+        int room = SealRoom();
+        if (gear.Exists(id => Worth(id) <= room) || cfg.SpendSeals && Seals.CanBuy(cfg)) return true;
+        if (!saidFull) RunLog.Add("There's gear to turn in, but no room for more seals", LogKind.Warning);
+        saidFull = true;
+        return false;
+    }
+
+    /// <summary>Turns in everything that may go. When seals are full it spends some, if you want that, and carries on.</summary>
+    public static async Task<int> Run(Configuration cfg, Protection protection, Action<string> status, CancellationToken ct)
     {
         if (Problem() is { } why) { status(why); return 0; }
+        int total = 0;
+        while (true)
+        {
+            var (done, full) = await Deliver(protection, status, ct);
+            total += done;
+            if (!full || !cfg.SpendSeals || !Seals.CanBuy(cfg)) return total;
+            if (await Seals.Run(cfg, protection, status, ct) == 0) return total;
+        }
+    }
+
+    /// <returns>How many pieces went, and whether some are left because there's no room for their seals.</returns>
+    private static async Task<(int Done, bool Full)> Deliver(Protection protection, Action<string> status, CancellationToken ct)
+    {
         var (npc, stand) = Officers[Company()];
 
         status("Going to your Grand Company");
@@ -74,6 +115,7 @@ internal static class TurnIn
         }, 20_000, "The delivery list didn't open", ct);
 
         int done = 0;
+        bool full = false;
         var refused = new HashSet<uint>();
         try
         {
@@ -83,11 +125,19 @@ internal static class TurnIn
                 await Wait.Ms(500, ct);
                 if (!OnExpertTab()) { ClickExpertTab(); await Wait.Must(OnExpertTab, 5000, "Couldn't open the Expert Delivery tab", ct); await Wait.Ms(700, ct); }
 
-                var allowed = protection.Candidates(Protection.CanTurnIn).Select(i => i.ItemId).ToHashSet();
+                bool loaded = await Wait.For(Loaded, 5000, ct);
+                var allowed = protection.ToTurnIn().Select(i => i.ItemId).ToHashSet();
                 int room = SealRoom();
                 (int Index, uint Item, int Seals) none = (-1, 0, 0);
                 var row = Rows().FirstOrDefault(r => allowed.Contains(r.Item) && !refused.Contains(r.Item) && r.Seals <= room, none);
-                if (row.Index < 0) break;
+                if (row.Index < 0)
+                {
+                    var listed = Rows().Select(r => r.Item).ToHashSet();
+                    full = Rows().Exists(r => allowed.Contains(r.Item) && !refused.Contains(r.Item) && r.Seals > room);
+                    var left = allowed.Where(id => refused.Contains(id) || loaded && !listed.Contains(id)).Where(notTaken.Add).ToList();
+                    if (left.Count > 0) RunLog.Add("The Grand Company didn't take " + string.Join(", ", left.Select(Inventory.Name)), LogKind.Warning);
+                    break;
+                }
 
                 var name = Inventory.Name(row.Item);
                 status($"Turning in {name}");
@@ -95,7 +145,7 @@ internal static class TurnIn
                 Pick(row.Index);
                 await Wait.For(() => GameUi.IsReady("GrandCompanySupplyReward") || (GameUi.IsReady("SelectYesno") && GameUi.ShowsText("SelectYesno", name) && GameUi.YesNo(true) && false), 5000, ct);
                 await Wait.Ms(200, ct);
-                if (!GameUi.ShowsText("GrandCompanySupplyReward", name) || protection.WhyKept(row.Item) != null)
+                if (!GameUi.ShowsText("GrandCompanySupplyReward", name) || protection.WhyNotTurnedIn(row.Item) != null)
                 {
                     // Not the item we asked for (or it was just marked as kept): back out.
                     GameUi.YesNo(false);
@@ -104,7 +154,7 @@ internal static class TurnIn
                     await Wait.Ms(500, ct);
                     continue;
                 }
-                Deliver();
+                HandOver();
                 if (await Wait.For(() => Inventory.Counts().GetValueOrDefault(row.Item) < before, 6000, ct)) done++;
                 else refused.Add(row.Item);
             }
@@ -115,7 +165,7 @@ internal static class TurnIn
             GameUi.Close("GrandCompanySupplyList");
         }
         await Wait.For(() => { if (GameUi.IsReady("SelectString")) GameUi.Close("SelectString"); return GameUi.Ready; }, 10_000, ct);
-        return done;
+        return (done, full);
     }
 
     private static unsafe byte Company() => PlayerState.Instance()->GrandCompany;
@@ -129,10 +179,11 @@ internal static class TurnIn
     }
 
     private static unsafe AddonGrandCompanySupplyList* List() => (AddonGrandCompanySupplyList*)GameUi.Get("GrandCompanySupplyList");
+    private static unsafe bool Loaded() => List() != null && List()->AtkUnitBase.AtkValuesCount > 6 && List()->AtkUnitBase.AtkValues[0].UInt == 2;
     private static unsafe bool OnExpertTab() => List() != null && List()->SelectedTab == 2;
     private static unsafe void ClickExpertTab() => List()->ExpertDeliveryRadioButton->ClickRadioButton(&List()->AtkUnitBase);
     private static unsafe void Pick(int index) => Callback.Fire(&List()->AtkUnitBase, true, 1, index, Callback.ZeroAtkValue);
-    private static unsafe void Deliver() => new AddonMaster.GrandCompanySupplyReward(GameUi.Get("GrandCompanySupplyReward")).Deliver();
+    private static unsafe void HandOver() => new AddonMaster.GrandCompanySupplyReward(GameUi.Get("GrandCompanySupplyReward")).Deliver();
 
     private static unsafe List<(int Index, uint Item, int Seals)> Rows()
     {

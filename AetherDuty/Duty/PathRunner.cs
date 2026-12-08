@@ -181,7 +181,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
     // ---------------- BossMod ----------------
 
     private readonly SafeSpots safeSpots = new();
-    private bool attacking = true, bossMod = true, engaging, holding;
+    private bool attacking = true, bossMod = true, engaging, holding, hiding;
     private long nextSteer;
     private Vector3 headed;
 
@@ -213,11 +213,20 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
                 if (Ipc.Moving && Vector3.Distance(spot, headed) > 2) Ipc.StopMoving();
                 if (!Ipc.Moving) Ipc.PathTo(headed = spot);
             }
-            want = there && attack ? Presets.Attack : null;
+            hiding = safeSpots.Still;
+            bool safe = !hiding || StayPut.Hold();
+            want = there && attack && safe ? Presets.Attack : null;
         }
         else
         {
-            if (holding) { holding = false; Ipc.StopMoving(); }
+            if (holding)
+            {
+                holding = false;
+                Ipc.StopMoving();
+                // What you hid behind is about to burst.
+                if (hiding) GameUi.CancelCast();
+                hiding = false;
+            }
             bool move = ((GameUi.InCombat && stopForCombat) || engaging) && !Ipc.Moving;
             want = !bossMod ? null : move ? (attack ? Presets.Full : Presets.Movement) : attack ? Presets.Attack : null;
         }

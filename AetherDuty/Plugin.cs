@@ -73,7 +73,7 @@ public sealed class Plugin : IDalamudPlugin
     {
         Privacy.Tick();
         session.Tick();
-        if (session.Running || main.IsOpen) session.Goals.Tick(counting: session.Running && !session.Testing && !session.OnBreak);
+        if (session.Running || main.IsOpen) session.Goals.Tick(counting: session.Running && !session.Testing && !session.OnBreak && !session.Receiving);
         recorder.Tick(session.Running);
         editor.Tick();
         updates.Tick(session.Running);
@@ -131,6 +131,7 @@ public sealed class Plugin : IDalamudPlugin
         recorder.Dispose();
         editor.Close();                                                  // saves what's still waiting
         session.Dispose();
+        StayPut.Dispose();
         ECommonsMain.Dispose();
         RunLog.Close();
     }

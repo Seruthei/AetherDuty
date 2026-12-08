@@ -10,7 +10,7 @@ Source: https://github.com/erdelf/AutoDuty
 
 The signature used to find the game's function for entering Hall of the Novice in `AetherDuty/Duty/Entrance.cs` was also found
 through AutoDuty. So was what the windows of the Crucible of the Unbroken expect (`AetherDuty/Duty/Crucible.cs`), and how three fights in
-The Merchant's Tale go (`AetherDuty/Duty/PathRunner.cs`). The signature for using items in the Crucible (`AetherDuty/Duty/CrucibleItems.cs`)
+The Merchant's Tale go (`AetherDuty/Duty/PathRunner.cs`). The signatures for using and selling items in the Crucible (`AetherDuty/Duty/CrucibleGame.cs`)
 and how to ask Knightshopper to buy something (`AetherDuty/Game/Ipc.cs`) were found through it too. So were how to ask Stylist for
 your best gear (`AetherDuty/Game/Ipc.cs`), the command for AutoRetainer's night mode (`AetherDuty/Session.cs`) and where the
 bestiary shows a familiar's rank (`AetherDuty/Duty/Crucible.cs`).
@@ -19,6 +19,11 @@ bestiary shows a familiar's rank (`AetherDuty/Duty/Crucible.cs`).
 
 Where to stand for Griaule's saplings in Dohn Mheg (`AetherDuty/Duty/SafeSpots.cs`) follows BossMod's rules for that fight.
 Source: https://github.com/awgil/ffxiv_bossmod
+
+## BossMod Reborn
+
+The numbers for the comets in Cinder Drift (`AetherDuty/Duty/Comets.cs`) come from BossMod Reborn's module for that fight.
+Source: https://github.com/FFXIV-CombatReborn/BossmodReborn
 
 ## LuminaSupplemental.Excel
 
@@ -54,7 +59,9 @@ Source: https://github.com/NightmareXIV/ECommons
 
 ## AutoRetainer
 
-The memory layout of the Expert Delivery list in `AetherDuty/Cleanup/TurnIn.cs` was found in AutoRetainer, under this license:
+The memory layout of the Expert Delivery list in `AetherDuty/Cleanup/TurnIn.cs` was found in AutoRetainer. So were the layouts,
+callbacks and menu texts of the seal shop (`AetherDuty/Cleanup/Seals.cs`) and the retainer windows (`AetherDuty/Game/Ventures.cs`).
+Its license:
 
 > BSD 3-Clause License
 >

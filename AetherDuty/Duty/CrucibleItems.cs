@@ -17,13 +17,13 @@ namespace AetherDuty.Duty;
 /// <summary>
 /// What's worth having on a Crucible board, and when to use it. Gear and feed are judged by what the game says they do.
 /// </summary>
-internal sealed partial class CrucibleItems
+internal sealed partial class CrucibleItems(Configuration cfg)
 {
     public enum Kind { None, Gear, Item, Feed }
 
-    /// <summary>The game's own function for using one of the ten items. It ignores slots from 10 on and empty ones.</summary>
-    private const string Signature = "E8 ?? ?? ?? ?? 83 7F 44 00 48 8D 57 44";
-    private const int Slots = 10, Spare = 2;
+    private const int Slots = CrucibleGame.Slots, Spare = 2;
+    /// <summary>Revives a familiar, on the board only.</summary>
+    public const uint Horn = 96;
 
     // ---------------- what things are ----------------
 
@@ -62,6 +62,12 @@ internal sealed partial class CrucibleItems
     public static string Name(uint item) => Read(Sheet(false).GetRowOrDefault(item), 11) is { Length: > 0 } n ? n : $"item {item}";
     public static Kind KindOf(uint item) => Sheet(true).GetRowOrDefault(item) is { } row ? (Kind)Convert.ToInt32(row.ReadColumn(0)) : Kind.None;
     public static int Heal(uint item) => Heals.GetValueOrDefault(item);
+
+    private static List<(uint Id, string Name, Kind Kind)>? everything;
+    /// <summary>Everything a board can give you.</summary>
+    public static List<(uint Id, string Name, Kind Kind)> Everything => everything ??= Sheet(false).Where(r => r.RowId > 0 && Read(r, 11).Length > 0).Select(r => (r.RowId, Name(r.RowId), KindOf(r.RowId))).Where(i => i.Item3 != Kind.None).ToList();
+    /// <summary>What the game says about it, in the game's language.</summary>
+    public static string About(uint item) => Read(Sheet(false).GetRowOrDefault(item), 12);
 
     /// <summary>Whether a familiar can eat it. The game knows each familiar by its number in the bestiary.</summary>
     public static bool Suits(uint feed, uint familiar)
@@ -105,38 +111,49 @@ internal sealed partial class CrucibleItems
     /// <summary>Only one axe that adds to auto-attacks works at a time.</summary>
     private static bool Axe(uint gear) => gear is >= 38 and <= 43;
 
-    public static bool Fits(uint item, List<uint> items, HashSet<uint> gear) => KindOf(item) switch
+    /// <summary>Whether there's room for it and it's any good. What you asked for is always good.</summary>
+    public static bool Fits(uint item, List<uint> items, HashSet<uint> gear, CrucibleWishes wishes)
     {
-        Kind.Gear => gear.Count < Slots && !gear.Contains(item) && !(Axe(item) && gear.Any(Axe)) && Worth(item) > 0,
-        Kind.Item => items.Count < Slots,
-        Kind.Feed => Worth(item) > 0,
-        _ => false,
-    };
+        if (wishes.Never.Contains(item)) return false;
+        bool good = wishes.First.Contains(item) || Worth(item) > 0;
+        return KindOf(item) switch
+        {
+            Kind.Gear => gear.Count < Slots && !gear.Contains(item) && !(Axe(item) && gear.Any(Axe)) && good,
+            Kind.Item => items.Count < Slots,
+            Kind.Feed => good,
+            _ => false,
+        };
+    }
 
     /// <summary>For choosing between treasures, which cost nothing.</summary>
-    public static float Value(uint item, List<uint> items)
+    public static float Value(uint item, List<uint> items, CrucibleWishes wishes)
     {
+        if (wishes.First.IndexOf(item) is >= 0 and var place) return 10_000 - place;
         if (KindOf(item) != Kind.Item) return KindOf(item) == Kind.Feed ? Worth(item) * 0.5f : Worth(item);
         if (Lifelines.Any(l => l.Item == item)) return items.Contains(item) ? 5 : 30;
         if (Heals.TryGetValue(item, out int h)) return items.Count(Heals.ContainsKey) < 3 ? h * 0.6f : h * 0.2f;
-        return Bombs.Contains(item) ? 10 : Boosts.Contains(item) ? 6 : 1;
+        return item == Horn ? 8 : Bombs.Contains(item) ? 10 : Boosts.Contains(item) ? 6 : 1;
     }
 
     public readonly record struct Offer(int Index, uint Item, int Price);
 
     /// <summary>
-    /// What to buy next, or null when nothing is worth it: a potion, then gear, then something against being knocked out, more potions, bombs, and feed.
+    /// What to buy next, or null when nothing is worth it: what you asked for, a potion, then gear, a horn if a familiar is down, something against
+    /// being knocked out yourself, more potions, bombs, and feed.
     /// </summary>
-    public static Offer? NextBuy(List<Offer> stock, int coins, List<uint> items, HashSet<uint> gear, Func<uint, bool> edible)
+    public static Offer? NextBuy(List<Offer> stock, int coins, List<uint> items, HashSet<uint> gear, Func<uint, bool> edible, bool fallen, CrucibleWishes wishes)
     {
-        var can = stock.Where(o => o.Item != 0 && o.Price > 0 && o.Price <= coins && Fits(o.Item, items, gear)).ToList();
+        var can = stock.Where(o => o.Item != 0 && o.Price > 0 && o.Price <= coins && Fits(o.Item, items, gear, wishes)).ToList();
         // Some room stays free for rewards.
         bool room = items.Count < Slots - Spare;
         int heals = items.Count(Heals.ContainsKey);
         Offer? Best(Func<Offer, bool> which, Func<Offer, float> by) => can.Where(which).OrderByDescending(by).ThenBy(o => o.Price).Select(o => (Offer?)o).FirstOrDefault();
         Offer? Potion() => Best(o => Heals.ContainsKey(o.Item), o => Heal(o.Item));
+        var asked = Best(o => wishes.First.Contains(o.Item) && KindOf(o.Item) switch { Kind.Item => room, Kind.Feed => edible(o.Item), _ => true }, o => -wishes.First.IndexOf(o.Item));
+        if (asked != null || wishes.Only) return asked;
         return (room && heals == 0 ? Potion() : null)
             ?? Best(o => KindOf(o.Item) == Kind.Gear && Worth(o.Item) >= 8, o => Worth(o.Item))
+            ?? (room && fallen && !items.Contains(Horn) ? Best(o => o.Item == Horn, _ => 0) : null)
             ?? (room && !items.Exists(i => Lifelines.Any(l => l.Item == i)) ? Best(o => Lifelines.Any(l => l.Item == o.Item), o => -Array.FindIndex(Lifelines, l => l.Item == o.Item)) : null)
             ?? (room && heals < 3 ? Potion() : null)
             ?? (room && items.Count(Bombs.Contains) < 2 ? Best(o => Bombs.Contains(o.Item), o => -Array.IndexOf(Bombs, o.Item)) : null)
@@ -171,25 +188,16 @@ internal sealed partial class CrucibleItems
         return 0;
     }
 
-    private unsafe delegate* unmanaged<void*, uint, int, void> use;
-    private bool looked, off;
+    private bool off;
     private readonly HashSet<uint> spent = [];
     private long since = -1, next;
     private (uint Item, int Count) last;
 
-    private unsafe bool Find()
-    {
-        if (looked) return use != null;
-        looked = true;
-        if (Services.SigScanner.TryScanText(Signature, out var at)) use = (delegate* unmanaged<void*, uint, int, void>)at;
-        else RunLog.Add("Using Crucible items doesn't work with this version of the game yet", LogKind.Warning);
-        return use != null;
-    }
-
-    public void Tick()
+    /// <param name="team">As it last was in a window.</param>
+    public void Tick(List<CrucibleBoard.Familiar> team)
     {
         if (off) return;
-        try { Use(); }
+        try { Use(team); }
         catch (Exception ex)
         {
             off = true;                                                  // the board goes on without items
@@ -197,7 +205,7 @@ internal sealed partial class CrucibleItems
         }
     }
 
-    private unsafe void Use()
+    private unsafe void Use(List<CrucibleBoard.Familiar> team)
     {
         bool fighting = GameUi.InCombat;
         if (fighting != since >= 0)
@@ -207,7 +215,7 @@ internal sealed partial class CrucibleItems
             last = default;
         }
         if (Pause.Now < next || GameUi.Dead || Services.Condition[ConditionFlag.Casting] || !fighting && GameUi.Occupied) return;
-        if (Services.ObjectTable.LocalPlayer is not { MaxHp: > 0 } me || !GameUi.IsReady("XBMContentsMainHUD") || !Find()) return;
+        if (Services.ObjectTable.LocalPlayer is not { MaxHp: > 0 } me || !GameUi.IsReady("XBMContentsMainHUD") || !CrucibleGame.CanUse) return;
         next = Pause.Now + 500;
 
         var hud = new ReaderXBMContentsMainHUD(GameUi.Get("XBMContentsMainHUD"));
@@ -221,16 +229,34 @@ internal sealed partial class CrucibleItems
             ? Services.ObjectTable.Count(o => o is IBattleNpc { IsTargetable: true, IsDead: false, BattleNpcKind: BattleNpcSubKind.Combatant } && Vector3.Distance(o.Position, t.Position) < 12)
             : 0;
         float health = (float)me.CurrentHp / me.MaxHp;
-        uint pick = Choose(new Moment(health, since < 0 ? -1 : (Pause.Now - since) / 1000f, near), slots.Where(s => s.Id != 0 && s.Available).Select(s => s.Id).ToList(),
+        uint pick = Choose(new Moment(health, since < 0 ? -1 : (Pause.Now - since) / 1000f, near), slots.Where(s => s.Id != 0 && s.Available && !cfg.CrucibleUnwanted.Contains(s.Id)).Select(s => s.Id).ToList(),
             held.Count, spent, id => me.StatusList.Any(s => s.StatusId == id));
-        if (pick == 0) return;
-        int slot = slots.FindIndex(s => s.Id == pick && s.Available);
-        var director = EventFramework.Instance()->GetInstanceContentDirector();
-        if (slot is < 0 or >= Slots || director == null || !Crucible.IsBoard(Services.ClientState.TerritoryType)) return;
+        if (pick == 0)
+        {
+            if (!fighting && held.Contains(Horn) && !spent.Contains(Horn) && !cfg.CrucibleUnwanted.Contains(Horn)) Revive(team, held);
+            return;
+        }
+        // It's looked up again by the game's own list, so one that's gone or moved is never mistaken for another.
+        if (!CrucibleGame.Use(pick)) { spent.Add(pick); return; }
         last = (pick, held.Count(i => i == pick));
         if (!Heals.ContainsKey(pick)) spent.Add(pick);
         next = Pause.Now + 2500;
-        RunLog.Add($"Crucible: using {Name(pick)} at {health:P0} health", LogKind.Detail);
-        use(director, (uint)slot, 0);                                    // 0: yourself, not a familiar
+        RunLog.Add($"Crucible: used {Name(pick)} at {health:P0} health", LogKind.Detail);
+    }
+
+    /// <summary>The game says who the horn would work on, which is only someone in the team who's down. The best one gets it.</summary>
+    private void Revive(List<CrucibleBoard.Familiar> team, List<uint> held)
+    {
+        next = Pause.Now + 2000;
+        var tiers = CrucibleTiers.Of(cfg);
+        foreach (var (number, name) in Crucible.Everyone.OrderBy(e => tiers.Bench.Contains(e.Number)).ThenBy(e => tiers.Place(e.Number)).ThenByDescending(e => team.Find(f => f.Number == e.Number)?.Rank ?? 0))
+        {
+            if (!CrucibleGame.WouldWork(Horn, number)) continue;
+            if (!CrucibleGame.Use(Horn, number)) return;
+            last = (Horn, held.Count(i => i == Horn));
+            next = Pause.Now + 3000;
+            RunLog.Add($"Crucible: used {Name(Horn)} on {name}", LogKind.Detail);
+            return;
+        }
     }
 }

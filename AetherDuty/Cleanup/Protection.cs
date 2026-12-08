@@ -21,6 +21,7 @@ public sealed class Protection(Configuration cfg, LootTables loot)
         held = Inventory.Counts();
         table = [];
         bought = [];
+        own = [];
         owner = Services.PlayerState.ContentId;
         left = null;
     }
@@ -38,22 +39,26 @@ public sealed class Protection(Configuration cfg, LootTables loot)
     public void Wake()
     {
         if (owner == 0 || owner != Services.PlayerState.ContentId) Start();
-        else if (left != null) Bought(left);
+        else if (left != null) Came(left, own);
     }
 
     /// <summary>You asked for the discard list to be cleared now, whether or not that's on between runs.</summary>
     public bool DiscardNow { get; set; }
 
     private HashSet<uint> bought = [];
+    /// <summary>Picked up on your own, outside the runs.</summary>
+    private HashSet<uint> own = [];
 
     /// <summary>Whatever there's more of than before was bought, so it stays, and doesn't count as loot.</summary>
-    public void Bought(Dictionary<uint, int> before)
+    public void Bought(Dictionary<uint, int> before) => Came(before, bought);
+
+    private void Came(Dictionary<uint, int> before, HashSet<uint> how)
     {
         foreach (var (id, n) in Inventory.Counts())
         {
             int more = n - before.GetValueOrDefault(id);
             if (more <= 0) continue;
-            bought.Add(id);
+            how.Add(id);
             held[id] = held.GetValueOrDefault(id) + more;
         }
     }
@@ -62,10 +67,12 @@ public sealed class Protection(Configuration cfg, LootTables loot)
     public void Add(uint duty) => table.UnionWith(loot.ItemIds(duty));
 
     /// <summary>Null when the item may go, otherwise why it stays.</summary>
-    public string? WhyKept(uint id)
+    /// <param name="everything">Not only what the runs brought in. All other protection still counts.</param>
+    public string? WhyKept(uint id, bool everything = false)
     {
         if (cfg.IsKept(id)) return "on your keep list";
         if (bought.Contains(id)) return "you bought one";
+        if (!everything && own.Contains(id)) return "you got one yourself";
         if (Services.Data.GetExcelSheet<Item>().GetRowOrDefault(id) is not { } item || item.EquipSlotCategory.RowId == 0) return "not gear";
         if (Inventory.GearsetItems() is not { } sets) return "gear sets couldn't be read";
         if (sets.Contains(id)) return "in a gear set";
@@ -76,7 +83,7 @@ public sealed class Protection(Configuration cfg, LootTables loot)
         // For every copy of it: the delivery list doesn't say which one it hands over.
         if (cfg.KeepHighQuality && Places().Any(b => b.ItemId == id && Inventory.IsHighQuality(b))) return "you have a high-quality one";
         if (WhyUpgrade(id) is { } up) return up;
-        if (!cfg.OnlyThisDutysLoot) return null;
+        if (everything || !cfg.OnlyThisDutysLoot) return null;
         if (!table.Contains(id)) return "not from a duty you ran";
         return Inventory.Counts().GetValueOrDefault(id) > held.GetValueOrDefault(id) ? null : "you had it before";
     }
@@ -124,7 +131,7 @@ public sealed class Protection(Configuration cfg, LootTables loot)
     {
         if (!(cfg.Discard || DiscardNow) || !cfg.DiscardItems.Contains(id)) return "not on your discard list";
         if (cfg.IsKept(id)) return "on your keep list";
-        if (bought.Contains(id)) return "you bought some";
+        if (bought.Contains(id) || own.Contains(id)) return "you bought some";
         if (Services.Data.GetExcelSheet<Item>().GetRowOrDefault(id) is not { IsIndisposable: false }) return "can't be discarded";
         // Only whole stacks can go, so one that also holds some you had before stays.
         return cfg.OnlyThisDutysLoot && stack > added ? "you had some before" : null;
@@ -137,4 +144,9 @@ public sealed class Protection(Configuration cfg, LootTables loot)
     /// <summary>Items that may go and fit the filter.</summary>
     internal List<BagItem> Candidates(System.Func<uint, bool> fits) =>
         Places().Where(b => fits(b.ItemId) && WhyKept(b.ItemId) == null).ToList();
+
+    public string? WhyNotTurnedIn(uint id) => WhyKept(id, cfg.TurnInEverything);
+
+    /// <summary>Gear the Grand Company may get.</summary>
+    internal List<BagItem> ToTurnIn() => Places().Where(b => CanTurnIn(b.ItemId) && WhyNotTurnedIn(b.ItemId) == null).ToList();
 }
