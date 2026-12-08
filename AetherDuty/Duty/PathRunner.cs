@@ -27,6 +27,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
     private long repeatingSince = -1;
 
     public int Deaths { get; private set; }
+    private bool dying;
     public int Index { get; private set; }
     public List<PathStep> Steps => path.Steps;
     public RouteOption Route => route;
@@ -133,6 +134,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         }
         if (!GameUi.InDuty && !GameUi.Loading) throw new RunStopped("Left the duty before it was finished");
         if (GameUi.Dead) { await Recover(ct); return; }
+        dying = false;
         if (Index < 0) Index = 0;
         if (Index >= path.Steps.Count)
         {
@@ -664,6 +666,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
             await Wait.For(() => !GameUi.Occupied || GameUi.IsReady("SelectYesno") || GameUi.IsReady("Talk"), 15_000, ct);
             if (GameUi.IsReady("SelectString")) return true;             // the next step picks the entry
         }
+        if (GameUi.Find(id) is { IsTargetable: true } still) RunLog.Add($"Step {Index + 1}: {still.Name.TextValue} ({id}) still looks unused after 12 tries, carrying on", LogKind.Warning);
         return true;
     }
 
@@ -701,8 +704,13 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
     private async Task Recover(CancellationToken ct)
     {
         Ipc.StopMoving();
-        if (++Deaths > 3) throw new RunStopped("Died more than three times in one run");
-        status($"You died ({Deaths}/3), waiting to get back up");
+        // Once for each death: resuming after a pause comes through here again.
+        if (!dying)
+        {
+            dying = true;
+            if (++Deaths > Math.Max(1, cfg.MaxDeaths)) throw new RunStopped($"Died {Deaths} times in one run");
+        }
+        status($"You died ({Deaths}/{Math.Max(1, cfg.MaxDeaths)}), waiting to get back up");
         if (board != null)
         {
             // Nobody raises you here: the results come up, or the game puts you out.

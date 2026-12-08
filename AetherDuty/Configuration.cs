@@ -209,6 +209,10 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Stop once all of these Blue Mage spells are learned (AozAction rows).</summary>
     public HashSet<uint> StopSpells { get; set; } = new();
     public int MinFreeSlots { get; set; } = 5;
+    /// <summary>How often a run that ended early is tried again before the runs stop. In a row: a finished run starts the count over.</summary>
+    public int RetryRuns { get; set; } = 2;
+    /// <summary>Dying more often than this ends the run.</summary>
+    public int MaxDeaths { get; set; } = 3;
     public AtEnd AtEnd { get; set; } = AtEnd.Nothing;
     public bool SoundAtEnd { get; set; } = true;
     /// <summary>A .wav file. Empty = one of the game's sounds.</summary>

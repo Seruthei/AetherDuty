@@ -55,7 +55,10 @@ internal static class Ventures
         r.Available && !cfg.RetainersOut.Contains(r.Id) && (r.Venture != 0 ? r.Done <= now : cfg.Ventures == VentureMode.Quick && coins >= 2);
 
     private static Retainer? Next(Configuration cfg) =>
-        All()?.Where(r => !failed.Contains(r.Id) && Due(r, cfg, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Coins)).Select(r => (Retainer?)r).FirstOrDefault();
+        All()?.Where(r => !failed.Contains(r.Id) && Due(r, cfg, Now, Coins)).Select(r => (Retainer?)r).FirstOrDefault();
+
+    /// <summary>The game's clock, which is what ventures go by. Your PC's can be off.</summary>
+    private static long Now => FFXIVClientStructs.FFXIV.Client.System.Framework.Framework.GetServerTime() is var t and > 0 ? t : DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
     private static int Coins => Cleanup.Seals.Count(Cleanup.Seals.Venture);
 

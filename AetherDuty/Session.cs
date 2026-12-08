@@ -20,7 +20,9 @@ public sealed class Session : IDisposable
     private readonly Protection protection;
     private readonly Roller roller;
     private readonly LootTables loot;
-    private bool noPlace;
+    private bool noPlace, disposed;
+    /// <summary>Runs that ended early, in a row.</summary>
+    private int failures;
     private CancellationTokenSource? cts;
     private bool dutyComplete;
     private string status = "Ready";
@@ -83,8 +85,10 @@ public sealed class Session : IDisposable
 
     public void Dispose()
     {
+        disposed = true;
         Services.DutyState.DutyCompleted -= OnCompleted;
         Seals.Arrived = null;
+        if (dark) { dark = false; ECommons.GameFunctions.RenderDisableManager.RemoveRequest(); }
         if (Running) LetGo();
         Stop();
         GiveBack();
@@ -264,6 +268,7 @@ public sealed class Session : IDisposable
         TurnIn.Start();
         Seals.Start();
         noPlace = false;
+        failures = 0;
         _ = Services.Framework.Run(() => Loop(inside, ct));
     }
 
@@ -468,6 +473,8 @@ public sealed class Session : IDisposable
     /// <summary>Gives everything back at the end of the runs or a try.</summary>
     private void Close(string? preset, string end, bool failed)
     {
+        // The plugin was unloaded in the middle of it: everything was let go there, and nothing here is left to talk to.
+        if (disposed) { cts?.Dispose(); cts = null; return; }
         Pause.Set(false);
         PauseReason = "";
         if (failed) Report.Capture(Current, Runner);                     // before everything is let go
@@ -546,8 +553,7 @@ public sealed class Session : IDisposable
             {
                 Current = here.Duty;
                 protection.Add(here.Duty.Id);
-                await Once(here.Duty, catalog.RouteFor(here.Duty) ?? throw new RunStopped("There's no route for this duty"), here.Mode, true, ct);
-                await Done(ct);
+                if (await Once(here.Duty, catalog.RouteFor(here.Duty) ?? throw new RunStopped("There's no route for this duty"), here.Mode, true, ct)) await Done(ct);
             }
             else await Commands(cfg.CommandsAtStart, ct);
 
@@ -574,7 +580,7 @@ public sealed class Session : IDisposable
                 if (RunsDone > 0 && cfg.WaitBetween > 0) { Status = $"Waiting {cfg.WaitBetween} seconds"; await Wait.Ms(cfg.WaitBetween * 1000, ct); }
                 await Upkeep.Supplies(cfg, s => Status = s, ct);
                 protection.Add(d.Id);
-                try { await Once(d, catalog.RouteFor(d)!, next.Mode, false, ct); }
+                try { if (!await Once(d, catalog.RouteFor(d)!, next.Mode, false, ct)) continue; }
                 catch (NoTrustParty ex)
                 {
                     if (cfg.Mode != PlayMode.Leveling) throw new RunStopped(ex.Message);
@@ -708,7 +714,8 @@ public sealed class Session : IDisposable
         }
     }
 
-    private async Task Once(DutyInfo d, RouteOption route, EntryMode mode, bool inside, CancellationToken ct)
+    /// <returns>False when the run ended early and is worth another try. You're outside again then.</returns>
+    private async Task<bool> Once(DutyInfo d, RouteOption route, EntryMode mode, bool inside, CancellationToken ct)
     {
         RouteProgress = 0;
         dutyComplete = false;
@@ -729,12 +736,29 @@ public sealed class Session : IDisposable
             await runner.Run(inside, ct);
             result = "";
         }
+        catch (RunStopped ex) when (failures < cfg.RetryRuns)
+        {
+            result = ex.Message;
+            failures++;
+            RunLog.Add($"{ex.Message}. Trying {d.Name} again ({failures} of {cfg.RetryRuns})", LogKind.Warning);
+            Report.Capture(Current, Runner);
+        }
         catch (RunStopped ex) { result = ex.Message; throw; }
         finally
         {
             History.Add(new RunRecord(DateTime.Now, d.Id, Services.PlayerState.ClassJob.ValueNullable?.Abbreviation.ExtractText() ?? "", Services.PlayerState.Level,
                 Took().TotalSeconds, runner.Deaths, result));
         }
+        if (result.Length > 0)
+        {
+            Status = "Leaving to try again";
+            await Entrance.Leave(ct, evenDown: true);
+            await Wait.Ms(1500, ct);
+            // What it picked up on the way still counts.
+            Goals.Tick(force: true);
+            return false;
+        }
+        failures = 0;
         if (!inside) RunTimes.Add(Took());                               // only whole runs say how long one takes
 
         await roller.Finish(s => Status = s, ct);
@@ -757,6 +781,7 @@ public sealed class Session : IDisposable
         await Entrance.Leave(ct);
         await Wait.Ms(1500, ct);
         Goals.Tick(force: true);
+        return true;
     }
 
     /// <summary>What's done before a run, in your order.</summary>

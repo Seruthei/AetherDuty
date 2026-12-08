@@ -64,6 +64,8 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
 - **Route builder:** records a route while you play a duty yourself. Edit it, try it out, or share it.
 - **Stopping:** after a number of runs, at a loot goal, level or item level, when rested EXP or bag space runs out, or once you have
   every unlock from a duty, every piece stored, or the Blue Mage spells you picked.
+- **Failed runs:** a run has failed after a number of deaths you choose. It then leaves and tries again, as often as you choose,
+  before stopping.
 - **When it's done:** play a sound, log out, close the game, shut down the PC, or hand over to AutoRetainer.
 - **Profiles:** save your settings under a name and switch between them. The items you keep stay safe in all of them.
 - **Other plugins:** can start and stop runs, do a chore, change settings, or ask for a break between runs. The calls are listed in

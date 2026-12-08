@@ -756,6 +756,8 @@ public sealed class MainWindow : AppWindow
             form.Toggle("When everything from the duty is stored", cfg.StopWhenStored, v => cfg.StopWhenStored = v, "Only when running one duty. The GlamourLog plugin says what's in your glamour dresser and armoire.");
             form.Custom("blue mage spells learned", SpellList);
             form.Number("When fewer bag slots than this are free", cfg.MinFreeSlots, v => cfg.MinFreeSlots = v, 1, 100);
+            form.Number("Try a failed run again", cfg.RetryRuns, v => cfg.RetryRuns = v, 0, 10, "This many times in a row, when a run ends early: too many deaths, or being put out of the duty. After that the runs stop. 0 stops at the first one.");
+            form.Number("Deaths before a run has failed", cfg.MaxDeaths, v => cfg.MaxDeaths = v, 1, 20);
         }, "Checked between runs, never in the middle of one.", open: false);
         form.Section("When it's done", FontAwesomeIcon.DoorOpen, () =>
         {

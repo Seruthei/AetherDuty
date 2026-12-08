@@ -207,9 +207,10 @@ internal static class Entrance
 
     // ---------------- leaving ----------------
 
-    public static async Task Leave(CancellationToken ct)
+    /// <param name="evenDown">Also while you're dead or in a fight, for giving a run up.</param>
+    public static async Task Leave(CancellationToken ct, bool evenDown = false)
     {
-        await Wait.Must(() => !GameUi.InDuty || (GameUi.Ready && CanLeave()), 180_000, "Couldn't leave the duty", ct);
+        await Wait.Must(() => !GameUi.InDuty || ((GameUi.Ready || evenDown && !GameUi.Loading) && CanLeave()), 180_000, "Couldn't leave the duty", ct);
         if (GameUi.InDuty) LeaveNow();
         await Wait.Must(() => !GameUi.InDuty && GameUi.Ready, 120_000, "Couldn't leave the duty", ct);
     }
