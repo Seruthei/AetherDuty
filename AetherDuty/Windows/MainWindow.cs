@@ -31,13 +31,16 @@ public sealed class MainWindow : AppWindow
     private readonly SettingsForm form = new();
     private readonly Lists lists;
     private bool onlyMine = true;
-    private List<string> problems = [];
+    private List<Problem> problems = [], advice = [];
+    private readonly Insights insights;
     private long nextCheck;
     private bool lazyLoot;
+    /// <summary>Something to say that came back from another thread.</summary>
+    private volatile string? notice;
 
     public MainWindow(Configuration cfg, Catalog catalog, LootTables loot, Session session, RoutesPage routes, RouteUpdates updates, RouteRecorder recorder, ReportPage report)
         : base("AetherDuty", "AetherDutyMain", new Vector2(980, 680), new Vector2(760, 440)) =>
-        (this.cfg, this.catalog, this.loot, this.session, this.routes, this.updates, this.recorder, this.report, lists) = (cfg, catalog, loot, session, routes, updates, recorder, report, new Lists(cfg));
+        (this.cfg, this.catalog, this.loot, this.session, this.routes, this.updates, this.recorder, this.report, lists, insights) = (cfg, catalog, loot, session, routes, updates, recorder, report, new Lists(cfg), new Insights(cfg, catalog, loot, session));
 
     public void OpenReport()
     {
@@ -53,10 +56,13 @@ public sealed class MainWindow : AppWindow
 
     protected override void Tick()
     {
+        if (notice is { } say) { notice = null; Toasts.Show(say); }
         if (Environment.TickCount64 <= nextCheck) return;
         nextCheck = Environment.TickCount64 + 1000;
         catalog.CheckCharacter();
-        problems = session.Problems();
+        problems = session.Checks();
+        advice = session.Running ? [] : session.Advice();
+        insights.Tick();
         lazyLoot = Services.PluginInterface.InstalledPlugins.Any(p => p.InternalName == "LazyLoot" && p.IsLoaded);
     }
 
@@ -68,7 +74,7 @@ public sealed class MainWindow : AppWindow
             if (recorder.On) return ($"{recorder.Status}, {recorder.Added} steps", Theme.Red);
             if (session.Failed) return (session.Status, Theme.Red);
             // Before the first run, say what's still needed rather than "Ready".
-            return problems.Count > 0 ? ("To start: " + problems[0], Theme.Amber) : (session.Status, Theme.TextMuted);
+            return problems.Count > 0 ? ("To start: " + problems[0].Text, Theme.Amber) : (session.Status, Theme.TextMuted);
         }
     }
 
@@ -81,7 +87,7 @@ public sealed class MainWindow : AppWindow
         if (!session.Running)
         {
             if (Widgets.Button("Start", ButtonKind.Primary, Theme.Px(110), enabled: problems.Count == 0, icon: FontAwesomeIcon.Play)) session.Start();
-            Widgets.Tip(string.Join("\n", problems));
+            Widgets.Tip(string.Join("\n", problems.Select(p => p.Text)));
             return;
         }
         Overlay.Buttons(session);
@@ -136,6 +142,7 @@ public sealed class MainWindow : AppWindow
 
     private void DrawRun(float width)
     {
+        if (!cfg.SeenSetups && !session.Running) QuickSetups(width, canHide: true);
         using (ImRaii.Disabled(session.Running))
         {
             int mode = (int)cfg.Mode;
@@ -385,17 +392,55 @@ public sealed class MainWindow : AppWindow
 
     private void Numbers(float width, string runs)
     {
-        if (!session.Running && problems.Count > 0) Widgets.Callout(width, Theme.Amber, "Before you can start", string.Join("\n", problems));
-        else if (!session.Running && GameUi.InDuty) Widgets.Callout(width, Theme.Blue, "You're in a duty", "If it's the one picked here, Start carries on from where you're standing.");
+        if (session.Paused && session.PauseReason.Length > 0)
+        {
+            if (Widgets.Callout(width, Theme.Amber, "Paused: " + session.PauseReason, "Fix it by hand in the game, then carry on from where you are.", "Resume")) session.Resume();
+        }
+        else if (!session.Running)
+        {
+            if (session.Last is { Hidden: false } last && DateTime.Now - last.Ended < TimeSpan.FromDays(1)) insights.Summary(width, canHide: true);
+            if (problems.Count > 0) Apply(Insights.List(width, Theme.Amber, "Before you can start", problems));
+            // The runs ended badly, and nothing above says why.
+            else if (session.Failed && session.EndFix is { } fix)
+            {
+                if (Widgets.Callout(width, Theme.Red, "The runs ended early", session.Status, fix.Label)) Apply(fix);
+            }
+            else if (GameUi.InDuty) Widgets.Callout(width, Theme.Blue, "You're in a duty", "If it's the one picked here, Start carries on from where you're standing.");
+            if (problems.Count == 0 && advice.Count > 0) Apply(Insights.List(width, Theme.Blue, "Worth a look before you walk away", advice, FontAwesomeIcon.InfoCircle));
+        }
         float gap = Theme.Gap, tile = (width - gap * 3) / 4;
         Widgets.StatTile("Runs done", runs, Theme.Text, tile);
         ImGui.SameLine(0, gap);
         Widgets.StatTile("Average run", session.RunTimes.Count == 0 ? "-" : TimeSpan.FromSeconds(session.RunTimes.Average(t => t.TotalSeconds)).ToString(@"m\:ss"), Theme.Blue, tile);
+        if (ImGui.IsItemHovered() && insights.TimeLeft is { } left) Widgets.Tooltip(left);
         ImGui.SameLine(0, gap);
         Widgets.StatTile("Desynthesized", $"{session.Desynthesized}", Theme.Accent, tile);
         ImGui.SameLine(0, gap);
         Widgets.StatTile("Turned in", $"{session.TurnedIn}", Theme.Good, tile);
+        if (insights.TimeLeft is { } time) Widgets.Faint(time + ".");
         Widgets.Space(2);
+    }
+
+    /// <summary>Does what a problem's button offers.</summary>
+    private void Apply(Fix? fix)
+    {
+        if (fix == null) return;
+        if (fix.Change != null) Set(() => fix.Change(cfg));
+        if (fix.Page != null && Enum.TryParse<Page>(fix.Page, out var to)) page = to;
+        if (fix.Plugin != null) Services.PluginInterface.OpenPluginInstallerTo(Dalamud.Interface.PluginInstallerOpenKind.AllPlugins, fix.Plugin);
+    }
+
+    /// <summary>Sets everything up to run a duty until you have one of an item. Starting is left to you.</summary>
+    private void Farm(DutyInfo d, LootItem item)
+    {
+        Set(() =>
+        {
+            (cfg.Mode, cfg.SelectedDuty, cfg.Entry, cfg.Runs) = (PlayMode.OneDuty, d.Id, catalog.WayFor(d), 0);
+            if (cfg.Goals.Find(g => g.ItemId == item.Id) is { } goal) goal.Enabled = true;
+            else cfg.Goals.Add(new LootGoal { ItemId = item.Id });
+        });
+        page = Page.Run;
+        Toasts.Show($"{d.Name}, until you have {item.Name}. Press Start when you're ready");
     }
 
     private void DrawPlaylist(float width)
@@ -403,6 +448,7 @@ public sealed class MainWindow : AppWindow
         if (cfg.Playlist.Count == 0)
         {
             if (Widgets.Empty(width, FontAwesomeIcon.ListOl, "The playlist is empty", "Click duties in the list to add them. They run from top to bottom, each as often as you like.", "Browse duties")) page = Page.Duties;
+            TailsCard(width);
             return;
         }
         Numbers(width, $"{session.RunsDone}");
@@ -451,7 +497,102 @@ public sealed class MainWindow : AppWindow
             Coffers();
         }
         Widgets.EndCard();
+        TailsCard(width);
         GoalCard(width);
+    }
+
+    private List<TailsTask> tails = [];
+    private long nextTails;
+
+    /// <summary>Khloe's journal: what's still open, and a button that puts it on the playlist.</summary>
+    private void TailsCard(float width)
+    {
+        if (!Services.PlayerState.IsLoaded) return;
+        if (Environment.TickCount64 > nextTails) (tails, nextTails) = (WondrousTails.Tasks(catalog, cfg.TailsUnsynced), Environment.TickCount64 + 2000);
+        Widgets.BeginCard(width);
+        if (tails.Count == 0)
+        {
+            Widgets.CardTitle("Wondrous Tails", icon: FontAwesomeIcon.BookOpen);
+            Widgets.Muted("You have no journal for this week. Get one from Khloe in Idyllshire, and its duties show up here.");
+            Widgets.EndCard();
+            return;
+        }
+        int stickers = WondrousTails.Stickers, waiting = tails.Count(t => t.Done);
+        var run = WondrousTails.ToRun(tails, stickers);
+        int open = tails.Count(t => t.Open);
+        if (Widgets.Fold("Wondrous Tails", false, stickers >= 9 ? "All 9 stickers placed" : $"{stickers} of 9 stickers, {open} duties open, {tails.Count(t => t.Open && t.Duty != null)} of them can be run", FontAwesomeIcon.BookOpen))
+        {
+            using (ImRaii.Disabled(session.Running))
+            {
+                bool unsynced = cfg.TailsUnsynced;
+                if (Widgets.ToggleRow("Run unsynced if possible", ref unsynced)) { Set(() => cfg.TailsUnsynced = unsynced); nextTails = 0; }
+                Widgets.Tip("Much faster, and it still counts for the journal. Otherwise Duty Support or Trust is used. Nothing is ever added that needs other players.");
+            }
+            if (waiting > 0) Widgets.Colored($"{waiting} sticker{(waiting == 1 ? " is" : "s are")} waiting: open the journal in the game and place {(waiting == 1 ? "it" : "them")}.", Theme.Amber, wrap: true);
+            foreach (var t in tails)
+            {
+                var right = !t.Open ? (t.Done ? "Sticker waiting" : "Done") : t.Duty != null ? (t.Label == t.Duty.Name ? "" : t.Duty.Name + ", ") + Catalog.Label(t.Way) : t.Why;
+                Row(t.Label, Widgets.Fit(right, Widgets.CardInnerWidth * 0.55f), !t.Open ? Theme.TextFaint : t.Duty != null ? Theme.Good : Theme.Amber, t.Open && t.Duty == null ? t.Why : "");
+            }
+            Widgets.Space(1);
+            if (Widgets.Button(run.Count == 0 ? "Nothing to add" : $"Add {run.Count} to the playlist", ButtonKind.Primary, enabled: run.Count > 0 && !session.Running, icon: FontAwesomeIcon.Plus))
+            {
+                Set(() =>
+                {
+                    foreach (var g in run.GroupBy(t => (t.Duty!.Id, t.Way)))
+                    {
+                        // A duty that's already listed that way isn't added twice.
+                        if (cfg.Playlist.Find(e => e.Duty == g.Key.Id && e.Entry == g.Key.Way) is { } there) there.Runs = Math.Max(there.Runs, g.Count());
+                        else cfg.Playlist.Add(new PlaylistEntry { Duty = g.Key.Id, Entry = g.Key.Way, Runs = g.Count() });
+                    }
+                });
+                Toasts.Show($"Added {run.Count} duties. Place each sticker in the journal afterwards");
+            }
+            Widgets.Tip(stickers + waiting >= 9 ? "The journal is full." : $"The journal has room for {9 - stickers - waiting} more, so that's how many are added. The quickest come first.");
+        }
+        Widgets.EndCard();
+    }
+
+    // ---- quick setups
+
+    /// <summary>Three starting points for someone who's new. They only change what their tips say.</summary>
+    private void QuickSetups(float width, bool canHide)
+    {
+        Widgets.BeginCard(width, Theme.Blue);
+        Widgets.CardTitle("What do you want to do?", "Each one sets a few things for you. Everything can be changed afterwards.", FontAwesomeIcon.Magic);
+        using (ImRaii.Disabled(session.Running))
+        {
+            if (Widgets.Button("Level a job", icon: FontAwesomeIcon.LevelUpAlt))
+            {
+                Set(() => (cfg.Mode, cfg.EquipBest, cfg.LootCoffers, cfg.SeenSetups) = (PlayMode.Leveling, true, true, true));
+                page = Page.Run;
+                Toasts.Show("Leveling is set up: it picks the highest dungeon for your job and wears your best gear");
+            }
+            Widgets.Tip("Switches to Leveling: the highest Duty Support dungeon your job can do, again and again. Turns on wearing your best gear and opening coffers.");
+            ImGui.SameLine();
+            if (Widgets.Button("Farm one item", icon: FontAwesomeIcon.Gem))
+            {
+                Set(() => cfg.SeenSetups = true);
+                page = Page.Loot;
+                Toasts.Show("Type the item's name in the search at the top, then press Farm this");
+            }
+            Widgets.Tip("Opens the search over every duty's loot. Farm this then picks the duty and runs it until you have the item.");
+            ImGui.SameLine();
+            if (Widgets.Button("Gil and seals", icon: FontAwesomeIcon.Coins))
+            {
+                Set(() => (cfg.Mode, cfg.Runs, cfg.LootCoffers, cfg.BossCoffersOnly, cfg.TurnIn, cfg.OnlyThisDutysLoot, cfg.SeenSetups) = (PlayMode.OneDuty, 0, true, false, true, true, true));
+                page = catalog.Selected == null ? Page.Duties : Page.Run;
+                Toasts.Show(catalog.Selected == null ? "Pick a dungeon to run. Its gear goes to your Grand Company for seals" : "Set up: runs without end, every coffer, and the gear goes to your Grand Company");
+            }
+            Widgets.Tip("One duty without end, every coffer opened, and the gear you pick up there turned in to your Grand Company. Only what you get since Start is touched.");
+        }
+        if (canHide)
+        {
+            ImGui.SameLine();
+            if (Widgets.Button("Not now", ButtonKind.Ghost)) Set(() => cfg.SeenSetups = true);
+            Widgets.Tip("Puts this away. It stays in Settings.");
+        }
+        Widgets.EndCard();
     }
 
     private void DrawLeveling(float width)
@@ -504,6 +645,7 @@ public sealed class MainWindow : AppWindow
         ImGui.SameLine();
         Widgets.Colored($"{have} / {g.Target}", have >= g.Target ? Theme.Good : Theme.TextMuted);
         Widgets.ProgressBar((float)have / Math.Max(1, g.Target), Widgets.CardInnerWidth, 6, have >= g.Target ? Theme.Good : Theme.Teal);
+        if (insights.Eta(g.ItemId) is { } eta) Widgets.Faint(eta + ".");
     }
 
     private void Set(Action change)
@@ -648,6 +790,7 @@ public sealed class MainWindow : AppWindow
 
     private void DrawLoot(float width)
     {
+        if (insights.Finder(width, Farm)) return;
         var d = cfg.Mode == PlayMode.Leveling ? session.Current ?? catalog.ForLeveling() : catalog.Selected;
         if (cfg.Mode == PlayMode.Playlist)
         {
@@ -1147,6 +1290,7 @@ public sealed class MainWindow : AppWindow
     private void DrawHistory(float width)
     {
         Widgets.PageTitle("History", "Runs AetherDuty has done, on all your characters.");
+        insights.Summary(width, canHide: false);
         var runs = session.History.Runs;
         if (runs.Count == 0)
         {
@@ -1178,6 +1322,15 @@ public sealed class MainWindow : AppWindow
         foreach (var r in Enumerable.Reverse(runs).Take(30))
             Row($"{r.Time:MMM d, HH:mm}   {DutyName(r.Duty)}", $"{r.Job} {r.Level}, {Time(r.Seconds)}" + (r.Deaths > 0 ? $", {r.Deaths} death{(r.Deaths == 1 ? "" : "s")}" : ""), r.Completed ? Theme.TextMuted : Theme.Amber, r.Result);
         Widgets.EndCard();
+        if (session.Trouble.Worst(10) is { Count: > 0 } worst)
+        {
+            Widgets.BeginCard(width, Theme.Amber);
+            Widgets.CardTitle("Where runs go wrong", "The steps with the most deaths, stops and failed runs. Worth a look in the route builder, or a report.", FontAwesomeIcon.MapMarkerAlt);
+            foreach (var w in worst)
+                Row($"{w.Duty}, step {w.Step + 1} ({w.Name})", $"{w.Counts}, in {session.Trouble.Runs.GetValueOrDefault(w.File)} runs", Theme.TextMuted, $"{w.File}\nLast time: {w.Last:MMM d, HH:mm}");
+            if (Widgets.Button("Forget these", ButtonKind.Ghost, small: true)) session.Trouble.Clear();
+            Widgets.EndCard();
+        }
         if (Widgets.ConfirmButton("Clear history")) session.History.Clear();
     }
 
@@ -1230,6 +1383,7 @@ public sealed class MainWindow : AppWindow
     {
         if (Environment.TickCount64 > nextUpdateCount) (updateCount, nextUpdateCount) = (RouteUpdates.Count, Environment.TickCount64 + 1000);
         Widgets.PageTitle("Settings");
+        QuickSetups(width, canHide: false);
         ProfileCard(width);
         form.Begin(width, null);
         form.Section("Combat", FontAwesomeIcon.FistRaised, () =>
@@ -1257,6 +1411,22 @@ public sealed class MainWindow : AppWindow
         {
             form.Toggle("Small window during runs", cfg.Overlay, v => cfg.Overlay = v, "Shows progress with Pause and Stop while this window is closed.");
             form.Toggle("Don't draw the world during runs", cfg.NoGraphics, v => cfg.NoGraphics = v, "Saves power. Windows and menus still show. Pause to see the world again.");
+        });
+        form.Section("When I'm away", FontAwesomeIcon.Bell, () =>
+        {
+            form.Toggle("Flash the game's taskbar button", cfg.FlashWindow, v => cfg.FlashWindow = v, "When the runs end or a run pauses because it needs you, and the game isn't the window in front.");
+            form.Text("Discord webhook", cfg.NotifyWebhook, v => cfg.NotifyWebhook = v.Trim(), "Posts there when something happens. In your own Discord server: a channel's settings, Integrations, Webhooks. Keep the link to yourself.", "https://discord.com/api/webhooks/...");
+            if (cfg.NotifyWebhook.Length > 0 && !Notify.Valid(cfg.NotifyWebhook)) form.Note("That isn't a Discord webhook link.", Theme.Red);
+            if (Notify.Valid(cfg.NotifyWebhook))
+            {
+                form.Text("Ping me", cfg.NotifyUser, v => cfg.NotifyUser = v.Trim(), "Your Discord user ID, so your phone notifies you. Leave it empty for a post without a ping.", "A long number", sub: true);
+                if (cfg.NotifyUser.Length > 0 && !Notify.ValidUser(cfg.NotifyUser)) form.Note("A user ID is only digits. Turn on Developer Mode in Discord, then right-click yourself and copy it.", Theme.Amber);
+                form.Toggle("When the runs end", cfg.NotifyEnded, v => cfg.NotifyEnded = v, "Not when you press Stop yourself.", sub: true);
+                form.Toggle("When a run pauses because it needs you", cfg.NotifyPaused, v => cfg.NotifyPaused = v, sub: true);
+                form.Button("Try it", "Send a test", () => _ = Notify.Post(cfg, "This is a test from AetherDuty.").ContinueWith(t => notice = t.Result ?? "Sent. Look in your Discord channel"), sub: true);
+            }
+            form.Toggle("Pause when a GM is nearby or writes to me", cfg.PauseOnGm, v => cfg.PauseOnGm = v, "Hands you the controls, with the sound and the notifications above.");
+            form.Toggle("Pause when someone sends me a tell", cfg.PauseOnTell, v => cfg.PauseOnTell = v);
         });
         form.Section("Routes", FontAwesomeIcon.Route, () =>
         {

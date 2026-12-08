@@ -217,6 +217,21 @@ public sealed class Configuration : IPluginConfiguration
     public bool SoundAtEnd { get; set; } = true;
     /// <summary>A .wav file. Empty = one of the game's sounds.</summary>
     public string SoundFile { get; set; } = "";
+    /// <summary>Flash the game's taskbar button when the runs end or need you.</summary>
+    public bool FlashWindow { get; set; } = true;
+    /// <summary>A Discord webhook link of your own. A secret: anyone who has it can post there.</summary>
+    public string NotifyWebhook { get; set; } = "";
+    /// <summary>Your Discord user ID, to be pinged. Empty = a post without a ping.</summary>
+    public string NotifyUser { get; set; } = "";
+    public bool NotifyEnded { get; set; } = true;
+    public bool NotifyPaused { get; set; } = true;
+    /// <summary>Hand you the controls when a GM is close by or writes to you.</summary>
+    public bool PauseOnGm { get; set; } = true;
+    public bool PauseOnTell { get; set; }
+    /// <summary>For the Wondrous Tails playlist: go in unsynced wherever your level allows it.</summary>
+    public bool TailsUnsynced { get; set; } = true;
+    /// <summary>The quick setups on the Run page were used or put away.</summary>
+    public bool SeenSetups { get; set; }
 
     /// <summary>Route picked per duty, separately for tanks and other jobs. Normal pulls when there's no entry.</summary>
     public Dictionary<string, string> Routes { get; set; } = new();

@@ -82,6 +82,8 @@ internal static unsafe class Inventory
         return (sum + (off ? 0 : main)) / 12;
     }
 
+    public static long Gil => InventoryManager.Instance()->GetGil();
+
     public static int FreeSlots() => (int)InventoryManager.Instance()->GetEmptySlotsInBag();
 
     public static InventoryItem* Slot(InventoryType bag, int slot)

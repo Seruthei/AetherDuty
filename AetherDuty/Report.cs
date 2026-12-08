@@ -71,6 +71,8 @@ public static class Report
         var d = session.Current ?? (cfg.Mode == PlayMode.OneDuty ? catalog.Selected : null);
         s.AppendLine($"Running: {cfg.Mode}, {d?.Name ?? "no duty"}, {(cfg.Mode == PlayMode.OneDuty ? cfg.Entry : "")}, route: {(d == null ? "" : catalog.RouteFor(d)?.Label)}");
         s.AppendLine("Status: " + (session.PauseReason.Length > 0 ? "Paused: " + session.PauseReason : session.Status));
+        if (d != null && catalog.RouteFor(d) is { } route && session.Trouble.Worst(3, route.File.FileName) is { Count: > 0 } worst)
+            s.AppendLine($"Trouble on this route before, in {session.Trouble.Runs.GetValueOrDefault(route.File.FileName)} runs: " + string.Join("; ", worst.Select(w => $"step {w.Step + 1} {w.Name}: {w.Counts}")));
         s.AppendLine("Changed settings: " + Settings(cfg));
         return Privacy.Clean(s.ToString().TrimEnd());
     }

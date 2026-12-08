@@ -1,0 +1,223 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Numerics;
+using AetherDuty.Duty;
+using AetherDuty.Game;
+using AetherDuty.Loot;
+using Dalamud.Bindings.ImGui;
+using Dalamud.Interface;
+using Dalamud.Interface.Textures;
+using Dalamud.Interface.Utility.Raii;
+using Lumina.Excel.Sheets;
+
+namespace AetherDuty.Windows;
+
+/// <summary>What the main window tells you without being asked: what's in the way, what the last runs came to, how long a goal takes, and where an item drops.</summary>
+internal sealed class Insights(Configuration cfg, Catalog catalog, LootTables loot, Session session)
+{
+    // ================================================================== problems
+
+    /// <summary>A list of things to know, each with a button where something can be done. Returns the fix that was clicked.</summary>
+    public static Fix? List(float width, Vector4 color, string title, IReadOnlyList<Problem> items, FontAwesomeIcon icon = FontAwesomeIcon.ExclamationTriangle)
+    {
+        Fix? clicked = null;
+        Widgets.BeginCard(width, color);
+        Widgets.CardTitle(title, icon: icon);
+        for (int i = 0; i < items.Count; i++)
+        {
+            using var _ = ImRaii.PushId(i);
+            var (text, fix) = (items[i].Text, items[i].Fix);
+            var p = ImGui.GetCursorScreenPos();
+            float h = ImGui.GetFrameHeight(), right = Widgets.CardInnerRight;
+            float button = fix == null ? 0 : ImGui.CalcTextSize(fix.Label).X + Theme.Px(30);
+            ImGui.SetCursorScreenPos(p + new Vector2(0, (h - ImGui.GetTextLineHeight()) / 2));
+            ImGui.PushTextWrapPos(right - button - Theme.Px(12) - ImGui.GetWindowPos().X + ImGui.GetScrollX());
+            Widgets.Colored(text, Theme.Text, wrap: true);
+            ImGui.PopTextWrapPos();
+            float below = ImGui.GetCursorScreenPos().Y;
+            if (fix != null)
+            {
+                ImGui.SetCursorScreenPos(new Vector2(right - button, p.Y));
+                if (Widgets.Button(fix.Label, ButtonKind.Secondary, button)) clicked = fix;
+            }
+            ImGui.SetCursorScreenPos(new Vector2(p.X, Math.Max(below, p.Y + h + ImGui.GetStyle().ItemSpacing.Y)));
+            ImGui.Dummy(new Vector2(1, 0));
+        }
+        Widgets.EndCard();
+        return clicked;
+    }
+
+    // ================================================================== the last runs
+
+    private static string Signed(long n) => (n > 0 ? "+" : "") + n.ToString("N0");
+
+    /// <summary>What the last press of Start came to.</summary>
+    /// <param name="canHide">On the Run page it can be put away; History always has it.</param>
+    public void Summary(float width, bool canHide)
+    {
+        if (session.Last is not { } s) return;
+        Widgets.BeginCard(width, s.Failed ? Theme.Red : Theme.Good);
+        Widgets.CardTitle(s.Ended.Date == DateTime.Today ? $"Your last runs, ended at {s.Ended:HH:mm}" : $"Your last runs, ended {s.Ended:MMM d, HH:mm}", icon: FontAwesomeIcon.ClipboardList);
+        Widgets.Colored(s.End, s.Failed ? Theme.Red : Theme.Text, wrap: true);
+        if (s.Duties.Count > 0) Widgets.Muted(string.Join(", ", s.Duties.Take(6)) + (s.Duties.Count > 6 ? $" and {s.Duties.Count - 6} more" : ""));
+        Widgets.Space(1);
+
+        float gap = Theme.Gap, tile = (Widgets.CardInnerWidth - gap * 3) / 4;
+        Widgets.StatTile(s.FailedRuns > 0 ? $"Runs, and {s.FailedRuns} failed" : "Runs", $"{s.Runs}", s.FailedRuns > 0 ? Theme.Amber : Theme.Text, tile);
+        ImGui.SameLine(0, gap);
+        Widgets.StatTile(s.AverageRun > 0 ? $"Time, {Estimate.Time(s.AverageRun)} a run" : "Time", Estimate.Time(s.Seconds), Theme.Blue, tile);
+        ImGui.SameLine(0, gap);
+        Widgets.StatTile("Gil", s.Gil is { } gil ? Signed(gil) : "-", s.Gil is < 0 ? Theme.Amber : Theme.Good, tile);
+        ImGui.SameLine(0, gap);
+        Widgets.StatTile("Company seals", s.Seals is { } seals ? Signed(seals) : "-", Theme.Accent, tile);
+
+        var notes = new List<string>();
+        if (s.Deaths > 0) notes.Add($"{s.Deaths} death{(s.Deaths == 1 ? "" : "s")}");
+        if (s.Desynthesized > 0) notes.Add($"{s.Desynthesized} desynthesized");
+        if (s.TurnedIn > 0) notes.Add($"{s.TurnedIn} turned in");
+        if (notes.Count > 0) Widgets.Muted(string.Join(", ", notes));
+
+        if (s.Loot.Count > 0)
+        {
+            var sheet = Services.Data.GetExcelSheet<Item>();
+            var rows = s.Loot.Select(l => (Row: sheet.GetRowOrDefault(l.Key), Count: l.Value)).Where(l => l.Row != null)
+                .OrderByDescending(l => cfg.Goals.Exists(g => g.ItemId == l.Row!.Value.RowId)).ThenByDescending(l => l.Row!.Value.Rarity).ThenByDescending(l => l.Count).ToList();
+            if (Widgets.Fold("What you picked up", rows.Count <= 12, $"{s.Loot.Values.Sum():N0} items, {rows.Count} kinds"))
+            {
+                float h = ImGui.GetFrameHeight();
+                foreach (var (row, count) in rows.Take(60))
+                {
+                    var p = ImGui.GetCursorScreenPos();
+                    Icon(row!.Value.Icon, h);
+                    ImGui.SetCursorScreenPos(p + new Vector2(h + Theme.Px(8), (h - ImGui.GetTextLineHeight()) / 2));
+                    Widgets.Colored(Widgets.Fit(row.Value.Name.ExtractText(), Widgets.CardInnerRight - p.X - h - Theme.Px(90)), RarityColor(row.Value.Rarity));
+                    var n = $"× {count:N0}";
+                    ImGui.SetCursorScreenPos(new Vector2(Widgets.CardInnerRight - ImGui.CalcTextSize(n).X, p.Y + (h - ImGui.GetTextLineHeight()) / 2));
+                    Widgets.Colored(n, Theme.TextMuted);
+                    ImGui.SetCursorScreenPos(p);
+                    ImGui.Dummy(new Vector2(1, h));
+                }
+                if (rows.Count > 60) Widgets.Faint($"And {rows.Count - 60} more kinds.");
+            }
+        }
+        if (canHide && Widgets.Button("Hide", ButtonKind.Ghost, small: true)) session.HideLast();
+        Widgets.EndCard();
+    }
+
+    internal static Vector4 RarityColor(byte r) => r switch { 2 => Theme.Good, 3 => Theme.Blue, 4 => Theme.Accent, 7 => new Vector4(0.95f, 0.55f, 0.75f, 1), _ => Theme.Text };
+
+    internal static void Icon(uint icon, float size)
+    {
+        if (Services.Textures.GetFromGameIcon(new GameIconLookup(icon)).GetWrapOrDefault() is { } t) ImGui.Image(t.Handle, new Vector2(size));
+        else ImGui.Dummy(new Vector2(size));
+    }
+
+    // ================================================================== how long it takes
+
+    private readonly Dictionary<uint, string?> etas = new();
+    public string? TimeLeft { get; private set; }
+
+    /// <summary>Once a second: reading the whole history for every frame would be too much.</summary>
+    public void Tick()
+    {
+        etas.Clear();
+        TimeLeft = null;
+        var d = cfg.Mode == PlayMode.OneDuty ? catalog.Selected : session.Current;
+        if (d == null) return;
+        double? seconds = Estimate.RunSeconds(session.RunTimes, session.History.Runs, d.Id);
+        if (cfg.Mode == PlayMode.OneDuty && cfg.Runs > 0 && seconds is { } each && cfg.Runs - session.RunsDone is > 0 and var left)
+            TimeLeft = $"About {Estimate.Time(left * each)} for the {(session.RunsDone > 0 ? "remaining " : "")}{left} run{(left == 1 ? "" : "s")}";
+        // Chances are for one duty, so a playlist gets no guess.
+        if (cfg.Mode == PlayMode.Playlist) return;
+        foreach (var g in cfg.Goals.Where(g => g.Enabled))
+        {
+            int have = session.Goals.Progress(g);
+            double perRun = Estimate.PerRun(loot.For(d.Id), g.ItemId);
+            // No chance known: go by what these runs gave so far.
+            if (perRun <= 0 && session.Running && session.RunsDone >= 3) perRun = session.Goals.Gained.GetValueOrDefault(g.ItemId) / (double)session.RunsDone;
+            etas[g.ItemId] = Estimate.Line(g.Target - have, perRun, seconds);
+        }
+    }
+
+    public string? Eta(uint item) => etas.GetValueOrDefault(item);
+
+    // ================================================================== where an item drops
+
+    private sealed record Drop(LootItem Item, DutyInfo Duty, string Source);
+
+    private string query = "", searched = "";
+    private List<Drop>? everything;
+    private int indexed;
+    private List<IGrouping<uint, Drop>> hits = [];
+
+    /// <summary>A search over every duty's loot. True while it shows results, so the page shows nothing else.</summary>
+    /// <param name="farm">Called with the duty and item to set up.</param>
+    public bool Finder(float width, Action<DutyInfo, LootItem> farm)
+    {
+        Widgets.Search("##finditem", ref query, "Find an item in any duty", Math.Min(width, Theme.Px(360)));
+        var q = query.Trim();
+        if (q.Length < 2) return false;
+        if (everything == null || indexed != catalog.Duties.Count)
+        {
+            everything = catalog.Duties.SelectMany(d => loot.For(d.Id).SelectMany(s => s.Items.Select(i => new Drop(i, d, s.Name)))).ToList();
+            indexed = catalog.Duties.Count;
+            searched = "";
+        }
+        if (q != searched)
+        {
+            searched = q;
+            hits = everything.Where(x => x.Item.Name.Contains(q, StringComparison.OrdinalIgnoreCase)).GroupBy(x => x.Item.Id)
+                .OrderBy(g => g.First().Item.Name.Length).ThenBy(g => g.First().Item.Name).Take(15).ToList();
+        }
+        if (hits.Count == 0)
+        {
+            Widgets.Empty(width, FontAwesomeIcon.Search, "No duty drops that", "Only duties AetherDuty has a route for are searched, and loot data for new duties can be missing.");
+            return true;
+        }
+        if (session.Running) Widgets.Colored("Stop the current runs to set up another.", Theme.Amber);
+        foreach (var g in hits)
+        {
+            var item = g.First().Item;
+            using var id = ImRaii.PushId((int)item.Id);
+            Widgets.BeginCard(width);
+            float h = ImGui.GetFrameHeight();
+            var p = ImGui.GetCursorScreenPos();
+            Icon(item.Icon, h);
+            ImGui.SetCursorScreenPos(p + new Vector2(h + Theme.Px(8), (h - ImGui.GetTextLineHeight()) / 2));
+            Widgets.Colored(item.Name, RarityColor(item.Rarity));
+            ImGui.SetCursorScreenPos(p);
+            ImGui.Dummy(new Vector2(1, h));
+
+            // One line per duty: where it's most likely, and what you can run now first.
+            var places = g.GroupBy(x => x.Duty.Id).Select(x => x.OrderByDescending(y => y.Item.Chance ?? 0).First())
+                .OrderByDescending(x => catalog.FitOf(x.Duty).Ok).ThenByDescending(x => x.Item.Chance ?? 0).ThenBy(x => x.Duty.Level).ToList();
+            foreach (var x in places.Take(6))
+            {
+                using var row = ImRaii.PushId((int)x.Duty.Id);
+                var fit = catalog.FitOf(x.Duty);
+                var at = ImGui.GetCursorScreenPos();
+                float right = Widgets.CardInnerRight, button = Theme.Px(96);
+                ImGui.SetCursorScreenPos(at + new Vector2(0, (h - ImGui.GetTextLineHeight()) / 2));
+                Widgets.Colored(Widgets.Fit($"{x.Duty.Level}  {x.Duty.Name}", right - at.X - button - Theme.Px(300)), fit.Ok ? Theme.Text : Theme.TextFaint);
+                if (!fit.Ok) Widgets.Tip(fit.Why);
+                var detail = x.Source + (x.Item.Chance is > 0 ? $", {x.Item.Chance:0.#}%" : "") + (fit.Ok ? "" : $", {fit.Short}");
+                detail = Widgets.Fit(detail, Theme.Px(280));
+                ImGui.SetCursorScreenPos(new Vector2(right - button - Theme.Px(12) - ImGui.CalcTextSize(detail).X, at.Y + (h - ImGui.GetTextLineHeight()) / 2));
+                Widgets.Colored(detail, fit.Ok ? Theme.TextMuted : Theme.Amber);
+                ImGui.SetCursorScreenPos(new Vector2(right - button, at.Y));
+                if (Widgets.Button("Farm this", fit.Ok ? ButtonKind.Primary : ButtonKind.Secondary, button, enabled: !session.Running))
+                {
+                    farm(x.Duty, x.Item);
+                    query = "";
+                }
+                Widgets.Tip($"Picks {x.Duty.Name} and keeps running it until you have one. You press Start.");
+                ImGui.SetCursorScreenPos(at);
+                ImGui.Dummy(new Vector2(1, h));
+            }
+            if (places.Count > 6) Widgets.Faint($"And {places.Count - 6} more duties.");
+            Widgets.EndCard();
+        }
+        return true;
+    }
+}

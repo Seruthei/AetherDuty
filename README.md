@@ -45,6 +45,10 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
 - **Pausing:** take over whenever you like. Resume carries on from where you're standing. If it gets stuck, it pauses and
   says why.
 - **Loot:** drops for each boss and coffer, with chances where they're known. Keep an item, or stop after a number of them.
+- **Find an item:** search every duty's loot, and **Farm this** picks the duty and sets the goal. Each goal shows roughly how many
+  runs and how much time it still takes.
+- **Wondrous Tails:** reads your journal and puts the open duties on a playlist, unsynced where your level allows it. It never adds
+  anything that needs the Duty Finder, and you place the stickers yourself.
 - **Loot rolls:** need, greed or pass for you. Items you keep or have a goal for, and unlocks you don't have yet, get the best
   roll. If you use LazyLoot, turn off its automatic rolling first.
 - **Between runs:** best gear, repairs, materia, food, potions, desynthesis, Expert Delivery, and your own chat commands. It can
@@ -67,6 +71,12 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
 - **Failed runs:** a run has failed after a number of deaths you choose. It then leaves and tries again, as often as you choose,
   before stopping.
 - **When it's done:** play a sound, log out, close the game, shut down the PC, or hand over to AutoRetainer.
+- **Summary:** when you come back, one card shows the runs, the time, gil, seals and everything you picked up.
+- **Before you start:** anything in the way is listed with a button that fixes it or takes you to the setting.
+- **When you're away:** flashes the taskbar and can post to a Discord webhook of your own when the runs end or need you. It
+  pauses when a GM is nearby or writes to you, and for tells if you turn that on.
+- **Trouble spots:** History shows the route steps where runs die, get stuck or fail most often.
+- **Quick setups:** Level a job, Farm one item, or Gil and seals, each set up with one click.
 - **Profiles:** save your settings under a name and switch between them. The items you keep stay safe in all of them.
 - **Other plugins:** can start and stop runs, do a chore, change settings, or ask for a break between runs. The calls are listed in
   [PluginCalls.cs](AetherDuty/PluginCalls.cs) and [Plugin.cs](AetherDuty/Plugin.cs).

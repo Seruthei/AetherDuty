@@ -132,6 +132,7 @@ public sealed class Plugin : IDalamudPlugin
         editor.Close();                                                  // saves what's still waiting
         session.Dispose();
         StayPut.Dispose();
+        Game.Notify.Dispose();
         ECommonsMain.Dispose();
         RunLog.Close();
     }

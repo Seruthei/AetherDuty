@@ -80,6 +80,7 @@ public sealed class Session : IDisposable
         Goals = new GoalTracker(cfg);
         roller = new Roller(cfg);
         Services.DutyState.DutyCompleted += OnCompleted;
+        Services.Chat.ChatMessage += OnChat;
         Seals.Arrived = () => Goals.Tick(force: true, counting: false);
     }
 
@@ -87,6 +88,7 @@ public sealed class Session : IDisposable
     {
         disposed = true;
         Services.DutyState.DutyCompleted -= OnCompleted;
+        Services.Chat.ChatMessage -= OnChat;
         Seals.Arrived = null;
         if (dark) { dark = false; ECommons.GameFunctions.RenderDisableManager.RemoveRequest(); }
         if (Running) LetGo();
@@ -97,56 +99,114 @@ public sealed class Session : IDisposable
 
     private void OnCompleted(Dalamud.Game.DutyState.IDutyStateEventArgs _) => dutyComplete = true;
 
+    // ---------------- people ----------------
+
+    private bool Unattended => Running && !Paused && !Testing && !OnBreak;
+    private long nextLook;
+    private bool gmSeen;
+
+    /// <summary>Who wrote is never looked at or kept: only that someone did.</summary>
+    private void OnChat(Dalamud.Game.Chat.IHandleableChatMessage message)
+    {
+        if (!Unattended) return;
+        var kind = message.LogKind;
+        if (cfg.PauseOnGm && kind.ToString().StartsWith("Gm", StringComparison.Ordinal)) Hold("a GM is talking to you");
+        else if (cfg.PauseOnTell && kind == Dalamud.Game.Text.XivChatType.TellIncoming) Hold("someone sent you a tell");
+    }
+
+    /// <summary>A GM standing next to you. Once for each visit, so Resume isn't undone right away.</summary>
+    private void LookAround()
+    {
+        if (!cfg.PauseOnGm || Environment.TickCount64 < nextLook) return;
+        nextLook = Environment.TickCount64 + 2000;
+        var me = Services.ObjectTable.LocalPlayer;
+        bool here = me != null && Services.ObjectTable.Any(o => o is Dalamud.Game.ClientState.Objects.SubKinds.IPlayerCharacter p && p.GameObjectId != me.GameObjectId && IsGm(p.OnlineStatus.RowId));
+        if (here && !gmSeen && Unattended) Hold("a GM is nearby");
+        gmSeen = here;
+    }
+
+    /// <summary>The game's own marks for its staff.</summary>
+    internal static bool IsGm(uint onlineStatus) => onlineStatus is 1 or 2 or 3;
+
+    public Trouble Trouble { get; } = Trouble.Load();
+
     // ---------------- can it start ----------------
 
     /// <summary>Everything that would keep the runs from starting.</summary>
-    public List<string> Problems()
+    public List<string> Problems() => Checks().Select(c => c.Text).ToList();
+
+    /// <summary>The same, each with what can be done about it where there's something.</summary>
+    public List<Problem> Checks()
     {
+        var between = new Fix("Open Between runs", Page: "Cleanup");
         var p = Tools().ToList();
         if (!Services.PlayerState.IsLoaded) { p.Add("Log in to a character"); return p; }
         switch (cfg.Mode)
         {
             case PlayMode.OneDuty:
-                if (catalog.Selected is { } d) p.AddRange(Problems(d, cfg.Entry)); else p.Add("Pick a duty");
+                if (catalog.Selected is { } d) p.AddRange(Problems(d, cfg.Entry, (c, way) => c.Entry = way)); else p.Add(new Problem("Pick a duty", new Fix("Browse duties", Page: "Duties")));
                 break;
             case PlayMode.Playlist:
-                if (cfg.Playlist.Count == 0) p.Add("Add duties to the playlist");
+                if (cfg.Playlist.Count == 0) p.Add(new Problem("Add duties to the playlist", new Fix("Browse duties", Page: "Duties")));
                 foreach (var e in cfg.Playlist)
-                    if (catalog.Find(e.Duty) is { } x) p.AddRange(Problems(x, e.Entry)); else p.Add("A duty in the playlist no longer has a route; remove it");
+                    if (catalog.Find(e.Duty) is { } x) p.AddRange(Problems(x, e.Entry, (_, way) => e.Entry = way));
+                    else p.Add(new Problem("A duty in the playlist no longer has a route", new Fix("Remove it", c => c.Playlist.RemoveAll(gone => catalog.Find(gone.Duty) == null))));
                 break;
             case PlayMode.Leveling:
                 if (Services.PlayerState.Level >= MaxLevel()) p.Add("This job is at its highest level; switch to one that still needs experience");
                 else if (!GameUi.InDuty && catalog.ForLeveling() == null) p.Add("There's no Duty Support dungeon your current job can run for leveling");
                 break;
         }
-        if (Reached() is { } done) p.Add(done + ". Change that under Goals & stopping to go on");
-        if (cfg.TurnIn && TurnIn.Problem() is { } t) p.Add(t);
-        if (Seals.Problem(cfg) is { } seals) p.Add(seals);
-        if (Upkeep.Problem(cfg) is { } u) p.Add(u);
-        foreach (var problem in new[] { Retainers.Problem(cfg), Shopping.Problem(cfg), OtherCharacters.Problem(cfg), Storage.Problem(cfg), Cards.Problem(cfg) }) if (problem != null) p.Add(problem);
-        if (cfg.AtEnd is AtEnd.MultiMode or AtEnd.NightMode && !Ipc.AutoRetainerInstalled) p.Add("Handing over to AutoRetainer at the end needs that plugin");
-        if (cfg.StopWhenStored && !Ipc.GlamourLogInstalled) p.Add("Stopping when everything is stored needs the GlamourLog plugin");
-        if (cfg.WaitAt != WaitPlace.Nowhere && !Ipc.LifestreamInstalled) p.Add("Waiting at an inn, house or barracks needs the Lifestream plugin");
-        else if (cfg.WaitAt == WaitPlace.Barracks && !Squadron.HasBarracks) p.Add("Waiting at the barracks needs a Grand Company");
-        if (cfg.KeepUpgrades && (cfg.Desynth || cfg.TurnIn || cfg.Discard) && !Ipc.GearsetterInstalled) p.Add("Keeping upgrades needs the Gearsetter plugin");
-        return p.Distinct().ToList();
+        if (Reached() is { } done) p.Add(new Problem(done, new Fix("Change that", Page: "Goals")));
+        if (cfg.TurnIn && TurnIn.Problem() is { } t) p.Add(new Problem(t, new Fix("Turn off turn-ins", c => c.TurnIn = false)));
+        if (Seals.Problem(cfg) is { } seals) p.Add(new Problem(seals, between));
+        if (Upkeep.Problem(cfg) is { } u) p.Add(new Problem(u, between));
+        foreach (var problem in new[] { Retainers.Problem(cfg), Shopping.Problem(cfg), OtherCharacters.Problem(cfg), Storage.Problem(cfg), Cards.Problem(cfg) }) if (problem != null) p.Add(new Problem(problem, between));
+        if (cfg.AtEnd is AtEnd.MultiMode or AtEnd.NightMode && !Ipc.AutoRetainerInstalled) p.Add(new Problem("Handing over to AutoRetainer at the end needs that plugin", new Fix("Do nothing at the end", c => c.AtEnd = AtEnd.Nothing)));
+        if (cfg.StopWhenStored && !Ipc.GlamourLogInstalled) p.Add(new Problem("Stopping when everything is stored needs the GlamourLog plugin", new Fix("Turn it off", c => c.StopWhenStored = false)));
+        if (cfg.WaitAt != WaitPlace.Nowhere && !Ipc.LifestreamInstalled) p.Add(new Problem("Waiting at an inn, house or barracks needs the Lifestream plugin", new Fix("Wait where I am", c => c.WaitAt = WaitPlace.Nowhere)));
+        else if (cfg.WaitAt == WaitPlace.Barracks && !Squadron.HasBarracks) p.Add(new Problem("Waiting at the barracks needs a Grand Company", new Fix("Wait where I am", c => c.WaitAt = WaitPlace.Nowhere)));
+        if (cfg.KeepUpgrades && (cfg.Desynth || cfg.TurnIn || cfg.Discard) && !Ipc.GearsetterInstalled) p.Add(new Problem("Keeping upgrades needs the Gearsetter plugin", new Fix("Turn it off", c => c.KeepUpgrades = false)));
+        return p.DistinctBy(x => x.Text).ToList();
     }
 
-    private IEnumerable<string> Tools()
+    /// <summary>Nothing that keeps the runs from starting, but worth knowing before you walk away.</summary>
+    public List<Problem> Advice()
     {
-        if (!Ipc.NavInstalled) yield return "vnavmesh isn't installed or enabled (it does the walking)";
-        if (!Ipc.BossModInstalled) yield return "BossMod isn't installed or enabled (it dodges mechanics)";
-        if (cfg.UseRotationSolver && !Ipc.RotationSolverInstalled) yield return "Rotation Solver isn't installed or enabled; switch to BossMod in Settings";
-        if (cfg.UseWrath && !Ipc.WrathInstalled) yield return "Wrath Combo isn't installed or enabled; switch to BossMod in Settings";
+        var a = new List<Problem>();
+        if (!Services.PlayerState.IsLoaded) return a;
+        var between = new Fix("Open Between runs", Page: "Cleanup");
+        if (Inventory.FreeSlots() is var free && free < 20 && !cfg.Desynth && !cfg.TurnIn && !cfg.Discard)
+            a.Add(new Problem($"{free} bag slots are free, and nothing clears your bags between runs. The runs stop below {cfg.MinFreeSlots}", between));
+        if (cfg.Repair == RepairMode.Off && Upkeep.LowestCondition() is var worn && worn < 40)
+            a.Add(new Problem($"Your most worn gear is at {worn}%, and repairs are off", between));
+        if (cfg.Mode == PlayMode.OneDuty && cfg.Entry == EntryMode.DutyFinder && cfg.Roll == RollMode.Off)
+            a.Add(new Problem("Loot rolls are left to you, so loot can time out while you're away", new Fix("Roll greed", c => c.Roll = RollMode.Greed)));
+        return a;
     }
 
-    private IEnumerable<string> Problems(DutyInfo d, EntryMode mode)
+    private IEnumerable<Problem> Tools()
     {
+        if (!Ipc.NavInstalled) yield return new Problem("vnavmesh isn't installed or enabled (it does the walking)", new Fix("Find it", Plugin: "vnavmesh"));
+        if (!Ipc.BossModInstalled) yield return new Problem("BossMod isn't installed or enabled (it dodges mechanics)", new Fix("Find it", Plugin: "BossMod"));
+        var bossMod = new Fix("Use BossMod", c => c.UseWrath = c.UseRotationSolver = false);
+        if (cfg.UseRotationSolver && !Ipc.RotationSolverInstalled) yield return new Problem("Rotation Solver isn't installed or enabled", bossMod);
+        if (cfg.UseWrath && !Ipc.WrathInstalled) yield return new Problem("Wrath Combo isn't installed or enabled", bossMod);
+    }
+
+    /// <param name="setWay">Changes the way in for this duty, where it's picked.</param>
+    private IEnumerable<Problem> Problems(DutyInfo d, EntryMode mode, Action<Configuration, EntryMode>? setWay = null)
+    {
+        Fix? Way(EntryMode to) => setWay == null || to == mode || !d.Ways.Contains(to) ? null : new Fix($"Use {Catalog.Label(to)}", c => setWay(c, to));
         if (!Catalog.Unlocked(d)) yield return $"{d.Name} isn't unlocked on this character";
-        if (!d.Ways.Contains(mode)) { yield return d.Ways.Count == 0 ? $"AetherDuty can't enter {d.Name} yet" : $"{d.Name} can't be entered with {Catalog.Label(mode)}; pick another way"; yield break; }
+        if (!d.Ways.Contains(mode))
+        {
+            yield return d.Ways.Count == 0 ? $"AetherDuty can't enter {d.Name} yet" : new Problem($"{d.Name} can't be entered with {Catalog.Label(mode)}", Way(catalog.WayFor(d)));
+            yield break;
+        }
         if (Services.PlayerState.Level < d.Level) yield return $"{d.Name} needs level {d.Level}; your current job is level {Services.PlayerState.Level}";
         int needs = mode switch { EntryMode.Unsynced => 0, EntryMode.Squadron => d.SquadronItemLevel, _ => d.ItemLevel };
-        if (Inventory.EquippedItemLevel() is var il && il < needs) yield return $"{d.Name} needs item level {needs}; yours is {il}";
+        if (Inventory.EquippedItemLevel() is var il && il < needs) yield return new Problem($"{d.Name} needs item level {needs}; yours is {il}", Way(EntryMode.Unsynced));
         if (mode == EntryMode.Crucible)
         {
             if (Services.PlayerState.ClassJob.RowId != Crucible.Beastmaster) yield return "The Crucible is for Beastmasters; switch to that job";
@@ -161,7 +221,7 @@ public sealed class Session : IDisposable
         if (catalog.RouteFor(d) is not { } route) yield return $"There's no route for {d.Name}";
         else if (route.File.Missing.Count > 0)
             yield return Catalog.Options(d, Catalog.OnTank).Find(o => o.File.Missing.Count == 0) is { } works
-                ? $"\"{route.Label}\" isn't supported in {d.Name} yet. Pick \"{works.Label}\" under Route to run it"
+                ? new Problem($"\"{route.Label}\" isn't supported in {d.Name} yet", new Fix($"Use \"{works.Label}\"", _ => catalog.Choose(d, works)))
                 : $"The route for {d.Name} needs steps AetherDuty can't do yet: " + string.Join(", ", route.File.Missing);
     }
 
@@ -245,8 +305,11 @@ public sealed class Session : IDisposable
         if (Paused) { Resume(); return; }
         if (Running) return;
         catalog.CheckCharacter();
-        if (Problems() is { Count: > 0 } p) { Finish(p[0], failed: true); return; }
-        RunsDone = Desynthesized = TurnedIn = entry = entryRuns = 0;
+        if (Checks() is { Count: > 0 } p) { endFix = p[0].Fix; Finish(p[0].Text, failed: true); return; }
+        RunsDone = Desynthesized = TurnedIn = entry = entryRuns = failedRuns = deaths = 0;
+        ran.Clear();
+        startedAt = DateTime.Now;
+        (gilAtStart, sealsAtStart) = (Inventory.Gil, Seals.Held);
         var inside = GameUi.InDuty ? Inside() : null;
         if (GameUi.InDuty && inside == null) { Finish("You're in a different duty. Leave it, or pick it here to carry on from where you are", failed: true); return; }
         BossModules.Restore(cfg);
@@ -285,6 +348,7 @@ public sealed class Session : IDisposable
         Report.Capture(Current, Runner);
         Services.Chat.PrintError($"[AetherDuty] Paused: {reason}. Fix it by hand, then press Resume. To report it, type /aed report");
         if (cfg.SoundAtEnd) Sounds.Play(cfg.SoundFile);
+        if (cfg.NotifyPaused) Notify.Send(cfg, $"Paused{(Current != null ? " in " + Current.Name : "")}: {reason}. It waits for you.");
     }
 
     public void Resume()
@@ -302,6 +366,7 @@ public sealed class Session : IDisposable
     public void Tick()
     {
         if (Running && !Paused && !Testing) roller.Tick();
+        if (Running) LookAround();
         // Not while you have the controls, or you couldn't see what you're doing.
         bool off = cfg.NoGraphics && Running && !Paused && !Testing && !yourTurn;
         if (off == dark) return;
@@ -339,7 +404,7 @@ public sealed class Session : IDisposable
     public string? Test(DutyInfo d, RouteOption route, int from, int last)
     {
         if (Running) return "Stop the current run first";
-        if (Tools().FirstOrDefault() is { } t) return t;
+        if (Tools().FirstOrDefault() is { } t) return t.Text;
         if (!GameUi.InDuty || Services.ClientState.TerritoryType != d.Territory) return $"Go into {d.Name} first";
         if (route.File.Missing.Count > 0) return "This route has steps AetherDuty can't do yet: " + string.Join(", ", route.File.Missing);
         if (!Presets.Install(cfg)) return "BossMod didn't accept AetherDuty's presets";
@@ -467,14 +532,21 @@ public sealed class Session : IDisposable
         {
             Status = s;
             RouteProgress = (float)(runner?.Index ?? 0) / Math.Max(1, route.File.Steps.Count);
-        }, Hold);
+        }, reason =>
+        {
+            if (!Testing && runner != null && Current != null) Trouble.Add(TroubleKind.Stuck, Current.Name, route.File.FileName, runner.Index, StepName(runner, runner.Index));
+            Hold(reason);
+        });
     }
+
+    private static string StepName(PathRunner runner, int index) => index >= 0 && index < runner.Steps.Count ? runner.Steps[index].Name : "";
 
     /// <summary>Gives everything back at the end of the runs or a try.</summary>
     private void Close(string? preset, string end, bool failed)
     {
         // The plugin was unloaded in the middle of it: everything was let go there, and nothing here is left to talk to.
         if (disposed) { cts?.Dispose(); cts = null; return; }
+        bool runs = !Testing;
         Pause.Set(false);
         PauseReason = "";
         if (failed) Report.Capture(Current, Runner);                     // before everything is let go
@@ -491,6 +563,54 @@ public sealed class Session : IDisposable
         Doing = "";
         GiveBack();
         Finish(end, failed);
+        if (runs) Summarize(end, failed);
+    }
+
+    // ---------------- what it came to ----------------
+
+    private DateTime startedAt;
+    private long gilAtStart;
+    private int sealsAtStart, failedRuns, deaths;
+    private readonly List<string> ran = [];
+    private Fix? endFix;
+
+    /// <summary>The last time the runs ended, also from before the game was closed.</summary>
+    public SessionSummary? Last { get; private set; } = SessionSummary.Load();
+    /// <summary>What can be done about how the runs ended, when they failed.</summary>
+    public Fix? EndFix { get; private set; }
+
+    public void HideLast()
+    {
+        if (Last == null) return;
+        Last.Hidden = true;
+        Last.Save();
+    }
+
+    private void Summarize(string end, bool failed)
+    {
+        try
+        {
+            bool home = OtherCharacters.Home && Services.PlayerState.IsLoaded;
+            Last = new SessionSummary
+            {
+                Started = startedAt, Ended = DateTime.Now, Seconds = Elapsed.Elapsed.TotalSeconds,
+                Runs = RunsDone, FailedRuns = failedRuns, Deaths = deaths,
+                AverageRun = RunTimes.Count > 0 ? RunTimes.Average(t => t.TotalSeconds) : 0,
+                Gil = home ? Inventory.Gil - gilAtStart : null, Seals = home ? Seals.Held - sealsAtStart : null,
+                Desynthesized = Desynthesized, TurnedIn = TurnedIn,
+                // Gil and seals have their own lines.
+                Loot = Goals.Gained.Where(g => g.Key is not (1 or 20 or 21 or 22)).ToDictionary(g => g.Key, g => g.Value),
+                Duties = ran.ToList(), End = end, Failed = failed,
+            };
+            Last.Save();
+            int items = Last.Loot.Values.Sum();
+            if (RunsDone + failedRuns > 0)
+                Services.Chat.Print($"[AetherDuty] {Count(RunsDone)} in {Estimate.Time(Last.Seconds)}, {items:N0} item{(items == 1 ? "" : "s")} picked up. Type /aed to see the summary");
+            // Not when you pressed Stop: you're there.
+            if (cfg.NotifyEnded && end != "Stopped")
+                Notify.Send(cfg, $"{(failed ? "The runs ended early" : "The runs are done")}: {end}.\n{Count(RunsDone)} in {Estimate.Time(Last.Seconds)}{(failedRuns > 0 ? $", {failedRuns} failed" : "")}, {items:N0} item{(items == 1 ? "" : "s")} picked up.");
+        }
+        catch (Exception ex) { RunLog.Add(ex, "The summary couldn't be made"); }
     }
 
     // ---------------- breaks for other plugins ----------------
@@ -570,7 +690,7 @@ public sealed class Session : IDisposable
                 var next = Next();
                 if (next.Duty is not { } d) { end = next.Over; break; }
                 // A playlist can change while it runs, and leveling picks for itself, so each duty is checked again.
-                if (Problems(d, next.Mode).FirstOrDefault() is { } problem) throw new RunStopped(problem);
+                if (Problems(d, next.Mode).FirstOrDefault() is { } problem) { endFix = problem.Fix; throw new RunStopped(problem.Text); }
 
                 Current = d;
                 await Prepare(ct);
@@ -748,6 +868,12 @@ public sealed class Session : IDisposable
         {
             History.Add(new RunRecord(DateTime.Now, d.Id, Services.PlayerState.ClassJob.ValueNullable?.Abbreviation.ExtractText() ?? "", Services.PlayerState.Level,
                 Took().TotalSeconds, runner.Deaths, result));
+            deaths += runner.Deaths;
+            if (result.Length > 0 && result != "Stopped") failedRuns++;      // "Stopped" is you pressing Stop
+            if (!ran.Contains(d.Name)) ran.Add(d.Name);
+            Trouble.Ran(route.File.FileName);
+            foreach (int at in runner.DiedAt) Trouble.Add(TroubleKind.Death, d.Name, route.File.FileName, at, StepName(runner, at));
+            if (result.Length > 0 && result != "Stopped") Trouble.Add(TroubleKind.Failed, d.Name, route.File.FileName, runner.Index, StepName(runner, runner.Index));
         }
         if (result.Length > 0)
         {
@@ -858,6 +984,8 @@ public sealed class Session : IDisposable
     {
         status = message;
         Failed = failed;
+        EndFix = failed ? endFix ?? Problem.ForEnd(message) : null;
+        endFix = null;
         RunLog.Add("Ended: " + message, failed ? LogKind.Error : LogKind.Info);
         if (failed) Services.Chat.PrintError($"[AetherDuty] {message}. If that looks wrong, type /aed report");
         else Services.Chat.Print("[AetherDuty] " + message);

@@ -27,6 +27,8 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
     private long repeatingSince = -1;
 
     public int Deaths { get; private set; }
+    /// <summary>The step each death happened on.</summary>
+    public List<int> DiedAt { get; } = [];
     private bool dying;
     public int Index { get; private set; }
     public List<PathStep> Steps => path.Steps;
@@ -708,6 +710,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         if (!dying)
         {
             dying = true;
+            DiedAt.Add(Index);
             if (++Deaths > Math.Max(1, cfg.MaxDeaths)) throw new RunStopped($"Died {Deaths} times in one run");
         }
         status($"You died ({Deaths}/{Math.Max(1, cfg.MaxDeaths)}), waiting to get back up");
