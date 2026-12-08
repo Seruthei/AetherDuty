@@ -213,7 +213,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
                 best = float.MaxValue;
                 continue;
             }
-            if (WaysideCoffers && !GameUi.InCombat && NearbyCoffer(6) is { } c) { await Open(c, ct); since = Pause.Now; continue; }
+            if (WaysideCoffers && !GameUi.InCombat && NearbyCoffer(cfg.CofferRange) is { } c) { await Open(c, ct); since = Pause.Now; continue; }
 
             if (d < best - 0.5f) (best, since, nudges) = (d, Pause.Now, 0);
             if (!GameUi.Ready) since = Pause.Now;

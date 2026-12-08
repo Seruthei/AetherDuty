@@ -18,6 +18,7 @@ public sealed class Session : IDisposable
     private readonly Configuration cfg;
     private readonly Catalog catalog;
     private readonly Protection protection;
+    private readonly Roller roller;
     private CancellationTokenSource? cts;
     private bool dutyComplete;
     private string status = "Ready";
@@ -69,6 +70,7 @@ public sealed class Session : IDisposable
         History = history;
         protection = new Protection(cfg, loot);
         Goals = new GoalTracker(cfg);
+        roller = new Roller(cfg);
         Services.DutyState.DutyCompleted += OnCompleted;
     }
 
@@ -218,6 +220,7 @@ public sealed class Session : IDisposable
         Elapsed.Restart();
         Goals.Start();
         protection.Start();
+        roller.Start();
         _ = Services.Framework.Run(() => Loop(inside, ct));
     }
 
@@ -246,6 +249,12 @@ public sealed class Session : IDisposable
     }
 
     public void Stop() => cts?.Cancel();
+
+    /// <summary>Every frame. Loot turns up in the middle of steps, so rolling doesn't wait for them.</summary>
+    public void Tick()
+    {
+        if (Running && !Paused && !Testing) roller.Tick();
+    }
 
     /// <summary>Stops everything that could be moving your character or attacking.</summary>
     private static void LetGo()
@@ -455,6 +464,7 @@ public sealed class Session : IDisposable
         }
         if (!inside) RunTimes.Add(Took());                               // only whole runs say how long one takes
 
+        await roller.Finish(s => Status = s, ct);
         Status = "Leaving";
         RouteProgress = 1;
         Goals.Tick(force: true);
@@ -465,8 +475,12 @@ public sealed class Session : IDisposable
 
     private async Task Tidy(CancellationToken ct)
     {
-        if (cfg.EquipBest && (cfg.Desynth || cfg.TurnIn)) await Upkeep.Equip(cfg, s => Status = s, ct);
+        Action<string> say = s => Status = s;
+        await Belongings.Learn(cfg, protection, say, ct);
+        await Belongings.Open(cfg, protection, say, ct);
+        if (cfg.EquipBest && (cfg.Desynth || cfg.TurnIn || cfg.Discard)) await Upkeep.Equip(cfg, s => Status = s, ct);
         if (cfg.Desynth) Desynthesized += await Cleanup.Desynth.Run(cfg, protection, s => Status = s, ct);
+        if (await Belongings.Discard(cfg, protection, say, ct) is > 0 and var gone) RunLog.Add($"Discarded {gone} stack{(gone == 1 ? "" : "s")}");
         if (cfg.TurnIn && Inventory.FreeSlots() < cfg.TurnInBelowSlots && TurnIn.Worthwhile(protection))
         {
             int n = await TurnIn.Run(protection, s => Status = s, ct);

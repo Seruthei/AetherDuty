@@ -1,10 +1,10 @@
 # AetherDuty
 
 A Dalamud plugin for Final Fantasy XIV that runs duties on a loop. It shows each dungeon's loot table, keeps the items you
-pick safe from desynthesis and Grand Company turn-ins, and stops once you have as many as you want.
+pick safe from desynthesis, Grand Company turn-ins and discarding, and stops once you have as many as you want.
 
-> **Early version.** Much of this hasn't been tested in the game yet, so stay nearby while it runs. Desynthesis and turn-ins
-> get rid of gear for good. They're switched off until you turn them on.
+> **Early version.** Much of this hasn't been tested in the game yet, so stay nearby while it runs. Desynthesis, turn-ins
+> and discarding get rid of items for good. They're switched off until you turn them on.
 
 > **At your own risk.** This automates gameplay, which is against the game's terms of service. Dalamud's official repository
 > wouldn't accept it.
@@ -34,7 +34,10 @@ pick safe from desynthesis and Grand Company turn-ins, and stops once you have a
 - **Pausing:** take over whenever you like. Resume carries on from where you're standing. If it gets stuck, it pauses and
   says why.
 - **Loot:** drops for each boss and coffer, with chances where they're known. Keep an item, or stop after a number of them.
-- **Between runs:** best gear, repairs, materia, food, desynthesis, Expert Delivery, and your own chat commands.
+- **Loot rolls:** need, greed or pass for you. Items you keep or have a goal for, and unlocks you don't have yet, get the best
+  roll. If you use LazyLoot, turn off its automatic rolling first.
+- **Between runs:** best gear, repairs, materia, food, desynthesis, Expert Delivery, and your own chat commands. It can also open
+  gear coffers, learn new cards, minions and music, and discard items you put on a list.
 - **Route builder:** records a route while you play a duty yourself. Edit it, try it out, or share it.
 - **Stopping:** after a number of runs, or at a loot goal, level, item level, or when rested EXP or bag space runs out.
 

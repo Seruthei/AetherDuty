@@ -88,6 +88,19 @@ internal static unsafe class Inventory
         return c == null ? null : c->GetInventorySlot(slot);
     }
 
+    /// <summary>The slot still has the same item and number of them.</summary>
+    public static bool Holds(BagItem i)
+    {
+        var s = Slot(i.Bag, i.Slot);
+        return s != null && s->ItemId == i.ItemId && s->Quantity == i.Quantity;
+    }
+
+    public static bool IsHighQuality(BagItem i)
+    {
+        var s = Slot(i.Bag, i.Slot);
+        return s != null && s->Flags.HasFlag(InventoryItem.ItemFlags.HighQuality);
+    }
+
     /// <summary>Base IDs of everything in a saved gear set. Null if they can't be read, so callers can refuse to go on.</summary>
     public static HashSet<uint>? GearsetItems()
     {

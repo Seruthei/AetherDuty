@@ -73,6 +73,11 @@ The memory layout of the Expert Delivery list in `AetherDuty/Cleanup/TurnIn.cs` 
 > OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 > OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+## LazyLoot
+
+The signature used to find the game's loot roll function in `AetherDuty/Loot/Roller.cs` was found through LazyLoot.
+Source: https://github.com/PunishXIV/LazyLoot
+
 ## CSVFile
 
 > Apache License

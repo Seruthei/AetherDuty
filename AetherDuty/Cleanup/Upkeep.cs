@@ -208,5 +208,5 @@ internal static class Upkeep
         await Wait.For(() => GameUi.Ready, 5000, ct);
     }
 
-    private static unsafe void UseItem(uint id) => ActionManager.Instance()->UseAction(ActionType.Item, id, 0xE0000000, 65535);
+    public static unsafe void UseItem(uint id) => ActionManager.Instance()->UseAction(ActionType.Item, id, 0xE0000000, 65535);
 }

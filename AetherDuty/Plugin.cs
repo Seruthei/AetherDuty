@@ -64,6 +64,7 @@ public sealed class Plugin : IDalamudPlugin
     private void OnUpdate(IFramework _)
     {
         Privacy.Tick();
+        session.Tick();
         if (session.Running || main.IsOpen) session.Goals.Tick(counting: session.Running && !session.Testing);
         recorder.Tick(session.Running);
         editor.Tick();

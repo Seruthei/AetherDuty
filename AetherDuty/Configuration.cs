@@ -9,6 +9,9 @@ public enum EntryMode { DutySupport, Unsynced, Trust, Squadron, DutyFinder, Vari
 public enum GoalCount { ObtainedThisSession, HeldInTotal }
 public enum PlayMode { OneDuty, Playlist, Leveling }
 public enum RepairMode { Off, Myself, Mender }
+/// <summary>Need also means greed or pass when the game doesn't allow more.</summary>
+public enum RollMode { Off, Need, Greed, Pass }
+public enum LearnMode { Off, Untradable, All }
 public enum AtEnd { Nothing, LogOut, CloseGame }
 
 [Serializable]
@@ -40,6 +43,11 @@ public sealed class Configuration : IPluginConfiguration
     public int Runs { get; set; } = 1;
     public bool LootCoffers { get; set; } = true;
     public bool BossCoffersOnly { get; set; }
+    /// <summary>How far to leave the route for a coffer, in yalms.</summary>
+    public float CofferRange { get; set; } = 6;
+    public RollMode Roll { get; set; } = RollMode.Off;
+    /// <summary>Pass on cards, minions and so on that you already have.</summary>
+    public bool PassKnown { get; set; } = true;
     public PlayMode Mode { get; set; } = PlayMode.OneDuty;
     public List<PlaylistEntry> Playlist { get; set; } = new();
     public bool RepeatPlaylist { get; set; }
@@ -103,7 +111,12 @@ public sealed class Configuration : IPluginConfiguration
     public GoalCount GoalCounting { get; set; } = GoalCount.ObtainedThisSession;
     public bool NeedAllGoals { get; set; }
 
-    // ---- between runs (both destroy items, so both start off) ----
+    // ---- between runs (these use up or destroy items, so they all start off) ----
+    public bool OpenCoffers { get; set; }
+    public LearnMode Learn { get; set; } = LearnMode.Off;
+    public bool Discard { get; set; }
+    /// <summary>The only items that are ever thrown away.</summary>
+    public HashSet<uint> DiscardItems { get; set; } = new();
     public bool Desynth { get; set; }
     /// <summary>Only desynthesize what still raises your skill. Same rule as AetherTweaks' Desynthesis XP Highlight.</summary>
     public bool DesynthOnlyForExp { get; set; }

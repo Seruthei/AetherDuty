@@ -31,6 +31,7 @@ public sealed class MainWindow : AppWindow
     private bool onlyMine = true;
     private List<string> problems = [];
     private long nextCheck;
+    private bool lazyLoot;
 
     public MainWindow(Configuration cfg, Catalog catalog, LootTables loot, Session session, RoutesPage routes, RouteRecorder recorder, ReportPage report)
         : base("AetherDuty", "AetherDutyMain", new Vector2(980, 680), new Vector2(760, 440)) =>
@@ -54,6 +55,7 @@ public sealed class MainWindow : AppWindow
         nextCheck = Environment.TickCount64 + 1000;
         catalog.CheckCharacter();
         problems = session.Problems();
+        lazyLoot = Services.PluginInterface.InstalledPlugins.Any(p => p.InternalName == "LazyLoot" && p.IsLoaded);
     }
 
     protected override (string Text, Vector4 Color) Status
@@ -266,6 +268,12 @@ public sealed class MainWindow : AppWindow
         ImGui.SameLine();
         if (Widgets.Segmented("##coffers", ref coffers, ["All", "Only from bosses", "None"], Math.Min(Theme.Px(400), Widgets.CardInnerWidth - Theme.Px(130))))
             Set(() => (cfg.LootCoffers, cfg.BossCoffersOnly) = (coffers != 2, coffers == 1));
+        int roll = (int)cfg.Roll;
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("Roll on loot");
+        ImGui.SameLine();
+        if (Widgets.Segmented("##roll", ref roll, ["I'll roll", "Need", "Greed", "Pass"], Math.Min(Theme.Px(400), Widgets.CardInnerWidth - Theme.Px(130)))) Set(() => cfg.Roll = (RollMode)roll);
+        Widgets.Tip("Need becomes greed when your job can't need it. Items you keep or have a goal for always get the best roll, and so do cards, minions and so on you don't have yet.\nLoot limited to once a week is left to you unless you keep it.");
     }
 
     /// <summary>The duty's picture with its name on it. True when its button is clicked.</summary>
@@ -666,6 +674,13 @@ public sealed class MainWindow : AppWindow
             form.Text("Commands between runs", cfg.CommandsBetween, v => cfg.CommandsBetween = v);
             form.Text("Commands when done", cfg.CommandsAtEnd, v => cfg.CommandsAtEnd = v);
         }, open: false);
+        form.Section("Coffers and unlocks", FontAwesomeIcon.BoxOpen, () =>
+        {
+            form.Toggle("Open gear coffers", cfg.OpenCoffers, v => cfg.OpenCoffers = v, "Many give gear for the job you're on. Keep a coffer in the loot table to save it for another job.");
+            form.Choice("Learn cards, minions, music and so on", (int)cfg.Learn, v => cfg.Learn = (LearnMode)v, ["Off", "Untradable", "All"],
+                        cfg.Learn == LearnMode.All ? "Also uses ones you could sell. Only those you don't have yet." : "Only those you don't have yet. Untradable leaves the ones you could sell.");
+            form.Note("Only uses what you picked up since Start, and nothing you keep.");
+        });
         form.Section("Desynthesis", FontAwesomeIcon.Recycle, () =>
         {
             form.Toggle("Desynthesize gear after each run", cfg.Desynth, v => cfg.Desynth = v, "Destroys the gear for good. Needs desynthesis unlocked and the matching crafter at level 30 or higher.");
@@ -684,16 +699,56 @@ public sealed class MainWindow : AppWindow
                     ? "With both on, items that give experience are desynthesized first, and the rest is turned in."
                     : "With both on, whatever the Grand Company takes is turned in, and the rest is desynthesized.");
         });
+        form.Section("Discard", FontAwesomeIcon.Trash, () =>
+        {
+            form.Toggle("Throw away items on my list", cfg.Discard, v => cfg.Discard = v, "Destroys them for good, after each run. Only items you add to the list, and never ones you keep.");
+            if (cfg.Discard) form.Custom("discard list items throw away", DiscardList);
+        });
         form.Section("What's safe", FontAwesomeIcon.ShieldAlt, () =>
         {
-            form.Toggle("Only gear these runs dropped since Start", cfg.OnlyThisDutysLoot, v => cfg.OnlyThisDutysLoot = v,
-                        "Gear you already had, and anything that isn't on the loot table of a duty you ran, is left alone.");
-            if (!cfg.OnlyThisDutysLoot) form.Note("Off: any gear in your bags can go, including gear you had before, unless it's protected below.", Theme.Amber);
+            form.Toggle("Only what I got since Start", cfg.OnlyThisDutysLoot, v => cfg.OnlyThisDutysLoot = v,
+                        "Anything you already had is left alone, and so is gear that isn't on the loot table of a duty you ran. A stack stays if some of it was there before.");
+            if (!cfg.OnlyThisDutysLoot) form.Note("Off: any gear in your bags can go, and everything on your discard list, including what you had before, unless it's protected below.", Theme.Amber);
             form.Button("Never touched", "See kept items", () => page = Page.Goals,
                         "Items you keep or have a goal for, anything in a gear set, anything you have a copy of equipped or in your armoury chest, gear with materia, glamour or dye, and items protected in AutoRetainer.");
         });
         if (form.End()) Set(() => { });
         Widgets.Faint("This covers AetherDuty only. AutoDuty and AutoRetainer don't know about your keep list.");
+    }
+
+    private string discardSearch = "", searched = "";
+    private List<(uint Id, string Name)> found = [];
+    private static List<(uint Id, string Name)>? disposable;
+
+    /// <summary>The discard list, with a search to add to it. Returns true when it changed.</summary>
+    private bool DiscardList()
+    {
+        bool changed = false;
+        Widgets.Search("##discard", ref discardSearch, "Find an item to add", Theme.Px(300));
+        var q = discardSearch.Trim();
+        if (q != searched)
+        {
+            searched = q;
+            disposable ??= Services.Data.GetExcelSheet<Lumina.Excel.Sheets.Item>().Where(i => !i.IsIndisposable).Select(i => (i.RowId, i.Name.ExtractText())).Where(i => i.Item2.Length > 0).ToList();
+            // What's in your bags first: that's usually what you're looking for.
+            var bags = Inventory.InBags().Select(b => b.ItemId).ToHashSet();
+            found = q.Length < 2 ? [] : disposable.Where(i => i.Name.Contains(q, StringComparison.OrdinalIgnoreCase)).OrderByDescending(i => bags.Contains(i.Id)).ThenBy(i => i.Name.Length).Take(8).ToList();
+        }
+        foreach (var (id, name) in found.Where(f => !cfg.DiscardItems.Contains(f.Id)))
+            if (Widgets.Button($"{name}##add{id}", ButtonKind.Ghost, small: true, icon: FontAwesomeIcon.Plus)) { cfg.DiscardItems.Add(id); changed = true; }
+        if (q.Length >= 2 && found.Count == 0) Widgets.Faint("No item that can be discarded has that name.");
+
+        if (cfg.DiscardItems.Count == 0) Widgets.Faint("Your list is empty, so nothing is thrown away.");
+        foreach (var id in cfg.DiscardItems.OrderBy(Inventory.Name).ToList())
+        {
+            if (Widgets.IconButton($"##remove{id}", FontAwesomeIcon.Times, "Take it off the list")) { cfg.DiscardItems.Remove(id); changed = true; }
+            ImGui.SameLine();
+            Widgets.Colored(Inventory.Name(id), Theme.Text);
+            if (!cfg.IsKept(id)) continue;
+            ImGui.SameLine();
+            Widgets.Colored("You keep this, so it stays", Theme.Good);
+        }
+        return changed;
     }
 
     private List<(uint Id, string Name)> meals = [];
@@ -801,6 +856,12 @@ public sealed class MainWindow : AppWindow
             form.Slider("Distance to target: tanks and melee", cfg.MeleeRange, v => cfg.MeleeRange = v, 1f, 10f, format: "%.1f yalms");
             form.Slider("Distance to target: healers, ranged and casters", cfg.RangedRange, v => cfg.RangedRange = v, 1f, 25f, format: "%.1f yalms");
         }, "Changes apply from the next Start.");
+        form.Section("Loot", FontAwesomeIcon.Gem, () =>
+        {
+            form.Slider("How far to go for a coffer", cfg.CofferRange, v => cfg.CofferRange = v, 3f, 30f, "Measured from the route. Going further takes longer and can wake up enemies.", "%.0f yalms");
+            form.Toggle("Pass on cards, minions and so on I already have", cfg.PassKnown, v => cfg.PassKnown = v, "When AetherDuty rolls for you. Set that on the Run page.");
+            if (cfg.Roll != RollMode.Off && lazyLoot) form.Note("LazyLoot is on too. Turn off its automatic rolling, or whichever is faster decides.", Theme.Amber);
+        });
         form.Section("Window", FontAwesomeIcon.WindowRestore, () =>
             form.Toggle("Small window during runs", cfg.Overlay, v => cfg.Overlay = v, "Shows progress with Pause and Stop while this window is closed."));
         form.Section("Routes", FontAwesomeIcon.Route, () =>
