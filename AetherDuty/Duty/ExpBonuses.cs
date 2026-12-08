@@ -13,9 +13,10 @@ namespace AetherDuty.Duty;
 public enum ExpKind { Base, Armoury, Rested, Gear, Food, Battle, Mentor, Road, Other }
 
 /// <summary>A bonus that's active.</summary>
-/// <param name="Boss">Percent of a boss's EXP that it adds.</param>
+/// <param name="Listed">The percent the game gives for it.</param>
+/// <param name="Boss">Percent of a boss's EXP that it adds in the end, with what makes it count for more.</param>
 /// <param name="Finish">Percent of the EXP for finishing that it adds. Most add nothing there.</param>
-public sealed record ExpBonus(ExpKind Kind, string Name, double Boss, double Finish = 0);
+public sealed record ExpBonus(ExpKind Kind, string Name, int Listed, double Boss, double Finish = 0);
 
 /// <summary>
 /// The EXP bonuses you have right now. What each one counts for and how they stack is from the community wiki; the numbers for
@@ -42,13 +43,13 @@ public static class ExpBonuses
     {
         int times = road ? 2 : 1;
         var res = new List<ExpBonus>();
-        if (armoury > 0) res.Add(new(ExpKind.Armoury, Label(ExpKind.Armoury), armoury * times));
-        if (rested) res.Add(new(ExpKind.Rested, Label(ExpKind.Rested), 50 * times));
-        foreach (var (name, percent) in gear) res.Add(new(ExpKind.Gear, name, percent * times));
-        if (food > 0) res.Add(new(ExpKind.Food, Label(ExpKind.Food), food * times));
-        if (battle is { } b) res.Add(new(ExpKind.Battle, b.Name, b.Percent * (100 + armoury) / 100.0 * times));
-        if (mentor) res.Add(new(ExpKind.Mentor, Label(ExpKind.Mentor), 50 * times, 50 * times));
-        if (road) res.Add(new(ExpKind.Road, Label(ExpKind.Road), 100, 100));
+        if (armoury > 0) res.Add(new(ExpKind.Armoury, Label(ExpKind.Armoury), armoury, armoury * times));
+        if (rested) res.Add(new(ExpKind.Rested, Label(ExpKind.Rested), 50, 50 * times));
+        foreach (var (name, percent) in gear) res.Add(new(ExpKind.Gear, name, percent, percent * times));
+        if (food > 0) res.Add(new(ExpKind.Food, Label(ExpKind.Food), food, food * times));
+        if (battle is { } b) res.Add(new(ExpKind.Battle, b.Name, b.Percent, b.Percent * (100 + armoury) / 100.0 * times));
+        if (mentor) res.Add(new(ExpKind.Mentor, Label(ExpKind.Mentor), 50, 50 * times, 50 * times));
+        if (road) res.Add(new(ExpKind.Road, Label(ExpKind.Road), 100, 100, 100));
         return res;
     }
 
@@ -68,6 +69,22 @@ public static class ExpBonuses
         foreach (var b in bonuses)
             res[b.Kind] = res.GetValueOrDefault(b.Kind) + boss * b.Boss / 100 * (b.Kind == ExpKind.Rested ? share : 1) + finish * b.Finish / 100;
         return res;
+    }
+
+    /// <summary>How a run's EXP comes about, a line for each part.</summary>
+    public static string Explain(long boss, long finish, IReadOnlyCollection<ExpBonus> bonuses, double pool)
+    {
+        var run = Run(boss, finish, bonuses, pool);
+        bool road = bonuses.Any(b => b.Kind == ExpKind.Road), armoury = bonuses.Any(b => b.Kind == ExpKind.Armoury);
+        var lines = new List<string> { $"Bosses: {Experience.Short(boss)}", $"Finishing: {Experience.Short(finish)}" };
+        foreach (var b in bonuses)
+        {
+            double amount = b.Kind == ExpKind.Rested ? run[ExpKind.Rested] : boss * b.Boss / 100 + finish * b.Finish / 100;
+            var of = b.Finish > 0 ? "everything" : b.Kind == ExpKind.Battle && armoury ? "the boss EXP with the Armoury Bonus" : "the boss EXP";
+            lines.Add($"{b.Name}: +{Experience.Short((long)amount)}, {b.Listed}% of {of}" + (road && b.Kind != ExpKind.Road ? ", doubled by your world" : "") + (b.Kind == ExpKind.Rested && amount < boss * b.Boss / 100 - 1 ? ", until it runs out" : ""));
+        }
+        lines.Add($"Together: {Experience.Short((long)run.Values.Sum())}");
+        return string.Join("\n", lines);
     }
 
     /// <summary>Runs until this much EXP is there. Rested EXP runs out along the way, so later runs give less.</summary>

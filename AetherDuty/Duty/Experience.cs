@@ -51,7 +51,7 @@ public static class Experience
         return all.Take(4).Concat(all.OrderByDescending(d => d.Level).Take(2)).Distinct().OrderByDescending(d => d.Exp).ThenByDescending(d => d.Level).ThenBy(d => d.ItemLevel).ToList();
     }
 
-    /// <summary>"1.60M", "24.5M", "355K".</summary>
+    /// <summary>"1.60M", "24.5M", "355K", "5.3K".</summary>
     public static string Short(long exp) =>
-        exp >= 999_500 ? (exp / 1e6).ToString(exp < 9_995_000 ? "0.00" : "0.0", CultureInfo.InvariantCulture) + "M" : exp >= 1000 ? (exp / 1e3).ToString("0", CultureInfo.InvariantCulture) + "K" : exp.ToString(CultureInfo.InvariantCulture);
+        exp >= 999_500 ? (exp / 1e6).ToString(exp < 9_995_000 ? "0.00" : "0.0", CultureInfo.InvariantCulture) + "M" : exp >= 1000 ? (exp / 1e3).ToString(exp < 99_950 ? "0.#" : "0", CultureInfo.InvariantCulture) + "K" : exp.ToString(CultureInfo.InvariantCulture);
 }

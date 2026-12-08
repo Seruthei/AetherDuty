@@ -80,7 +80,7 @@ internal sealed class Insights(Configuration cfg, Catalog catalog, LootTables lo
             {
                 var parts = s.ExpBonuses.Where(b => b.Value > 0).OrderBy(b => b.Key).Select(b => (b.Key, (double)b.Value)).Prepend((ExpKind.Base, Math.Max(0, s.Exp - extra))).ToList();
                 ExpBar(parts, s.Exp, Widgets.CardInnerWidth, Theme.Px(8));
-                Legend(parts.Select(x => (x.Item1, $"{ExpBonuses.Label(x.Item1)} {Experience.Short((long)x.Item2)} ({x.Item2 * 100 / s.Exp:0}%)")));
+                Legend(parts.Select(x => (x.Item1, $"{ExpBonuses.Label(x.Item1)} {Experience.Short((long)x.Item2)}, {x.Item2 * 100 / s.Exp:0.#}% of the total")));
             }
         }
         var notes = new List<string>();
@@ -237,7 +237,7 @@ internal sealed class Insights(Configuration cfg, Catalog catalog, LootTables lo
         }
     }
 
-    private sealed record ExpRow(DutyInfo Duty, long? Yours, double? Seconds, List<(ExpKind Kind, double Amount)> Parts)
+    private sealed record ExpRow(DutyInfo Duty, long? Yours, double? Seconds, List<(ExpKind Kind, double Amount)> Parts, string Why)
     {
         public double Total { get; } = Parts.Sum(x => x.Amount);
         public double Extra => Total - Duty.Exp;
@@ -259,7 +259,8 @@ internal sealed class Insights(Configuration cfg, Catalog catalog, LootTables lo
         bonuses = ExpBonuses.Active();
         long pool = ExpBonuses.RestedPool;
         exp = Experience.Compare(catalog.LevelingOptions()).Select(d => new ExpRow(d, Experience.Yours(session.History.Runs, d.Id), Estimate.RunSeconds([], session.History.Runs, d.Id),
-            ExpBonuses.Run(d.Exp - d.FinishExp, d.FinishExp, bonuses, pool).OrderBy(x => x.Key).Select(x => (x.Key, x.Value)).ToList())).ToList();
+            ExpBonuses.Run(d.Exp - d.FinishExp, d.FinishExp, bonuses, pool).OrderBy(x => x.Key).Select(x => (x.Key, x.Value)).ToList(),
+            ExpBonuses.Explain(d.Exp - d.FinishExp, d.FinishExp, bonuses, pool))).ToList();
         var now = session.Running ? session.Current : catalog.ForLeveling();
         expPick = now?.Id ?? 0;
         runsToNext = now == null ? 0 : ExpBonuses.Runs(Math.Max(1, levelTakes - me.Exp), now.Exp - now.FinishExp, now.FinishExp, bonuses, pool, Experience.Factor(session.History.Runs, now));
@@ -280,7 +281,7 @@ internal sealed class Insights(Configuration cfg, Catalog catalog, LootTables lo
         }
         if (bonuses.Count > 0)
         {
-            Legend(bonuses.OrderBy(b => b.Kind).Select(b => (b.Kind, $"{b.Name} +{b.Boss:0.#}%")).Prepend((ExpKind.Base, ExpBonuses.Label(ExpKind.Base))));
+            Legend(bonuses.OrderBy(b => b.Kind).Select(b => (b.Kind, $"{b.Name} +{b.Listed}%")).Prepend((ExpKind.Base, ExpBonuses.Label(ExpKind.Base))));
             Widgets.Space(1);
         }
         else Widgets.Faint("You have no EXP bonus right now. Food gives 3%.");
@@ -291,7 +292,7 @@ internal sealed class Insights(Configuration cfg, Catalog catalog, LootTables lo
             bool picked = x.Duty.Id == expPick;
             var p = ImGui.GetCursorScreenPos();
             float h = ImGui.GetFrameHeight(), line = ImGui.GetTextLineHeight(), right = Widgets.CardInnerRight, button = Theme.Px(86), end = right - button - Theme.Px(12);
-            var gives = $"{Experience.Short((long)x.Total)} EXP" + (x.Extra > 0 ? $" ({x.Extra * 100 / x.Total:0}% bonuses)" : "") + $", {x.Total * 100 / levelTakes:0}% of a level";
+            var gives = $"{Experience.Short((long)x.Total)} EXP" + (x.Extra > 0 ? $" ({Experience.Short((long)x.Extra)} or {x.Extra * 100 / x.Total:0}% of it from bonuses)" : "") + $", {x.Total * 100 / levelTakes:0}% of a level";
             float w = ImGui.CalcTextSize(gives).X;
             ImGui.SetCursorScreenPos(p + new Vector2(0, (h - line) / 2));
             Widgets.Colored(Widgets.Fit($"{x.Duty.Level}  {x.Duty.Name}", end - w - Theme.Px(12) - p.X), picked ? Theme.Accent : Theme.Text);
@@ -306,7 +307,7 @@ internal sealed class Insights(Configuration cfg, Catalog catalog, LootTables lo
             }
             ImGui.SetCursorScreenPos(p + new Vector2(0, h + Theme.Px(2)));
             ExpBar(x.Parts, most, end - p.X, Theme.Px(7));
-            if (x.Extra > 0) Widgets.Tip(string.Join("\n", x.Parts.Where(b => b.Amount >= 1).Select(b => $"{ExpBonuses.Label(b.Kind)}: {Experience.Short((long)b.Amount)} ({b.Amount * 100 / x.Total:0}%)")));
+            Widgets.Tip(x.Why);
             if (x.Yours != null || x.Seconds != null)
             {
                 var own = new List<string>();

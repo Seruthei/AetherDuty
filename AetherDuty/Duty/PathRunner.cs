@@ -267,6 +267,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         float best = float.MaxValue, before = float.MaxValue;
         var since = Pause.Now;
         int nudges = 0;
+        var whereabouts = new Whereabouts();
         while (true)
         {
             if (Finished || GameUi.Dead) { Ipc.StopMoving(); return false; }
@@ -275,6 +276,17 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
             // Stepping onto a square of a board can start its fight, somewhere else, before you're in the middle of it.
             if (board != null && before < 8 && d > 40) { Ipc.StopMoving(); return true; }
             before = d;
+            if (whereabouts.Jumped() is { } was && board == null)
+            {
+                // Stairs and doors that lead to another map can take you through before you're where the step is. The path from
+                // the other side would lead straight back, and so would the step itself.
+                var me = GameUi.Position;
+                int on = AfterJump(path.Steps, Index, was, me, Skip);
+                RunLog.Add($"Moved from {was} to {me} on step {Index + 1}{(on == Index ? ", finding a new path" : "")}", LogKind.Detail);
+                await DropPath(ct);
+                if (on != Index) { CarryOnAt(on); return false; }
+                continue;
+            }
 
             if (GameUi.InCombat && stopForCombat)
             {
@@ -328,6 +340,63 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
             }
             await Wait.Ticks(2, ct);
         }
+    }
+
+    /// <summary>Notices when the game puts you somewhere else, which can be over too quickly to see it load.</summary>
+    private sealed class Whereabouts
+    {
+        private Vector3? last;
+        private long at;
+        private bool loaded;
+
+        /// <summary>Where you were, if you can't have walked from there since the last look.</summary>
+        public Vector3? Jumped()
+        {
+            if (GameUi.Loading) { loaded = true; return null; }
+            if (Services.ObjectTable.LocalPlayer == null) return null;
+            var (was, me, ms, through) = (last, GameUi.Position, Pause.Now - at, loaded);
+            (last, at, loaded) = (me, Pause.Now, false);
+            return was is { } w && TooFar(Vector3.Distance(w, me), ms, through) ? w : null;
+        }
+    }
+
+    /// <summary>Further than walking, riding, a dash or a knockback gets you in that time. After loading, any real distance counts.</summary>
+    public static bool TooFar(float yalms, long ms, bool loaded) => yalms > (loaded ? 8 : Math.Max(30, 10 + ms * 0.02f));
+
+    /// <summary>Stops, including a path that's still being worked out from where you were.</summary>
+    private static async Task DropPath(CancellationToken ct)
+    {
+        Ipc.StopMoving();
+        await Wait.For(() =>
+        {
+            if (!Ipc.Moving) return true;
+            Ipc.StopMoving();
+            return false;
+        }, 3000, ct);
+    }
+
+    /// <summary>
+    /// The step to go on with after the game moved you. Normally the same one. When you had almost reached it and are now closest to
+    /// one that comes after it, that one, as long as there's nothing to do in between but walking.
+    /// </summary>
+    public static int AfterJump(List<PathStep> steps, int at, Vector3 was, Vector3 me, Func<PathStep, bool> skip)
+    {
+        float Far(int i) => Vector3.Distance(steps[i].Position, me);
+        if (at < 0 || at >= steps.Count || Vector3.Distance(steps[at].Position, was) > 20) return at;
+        int to = at;
+        for (int i = at, seen = 0; i < steps.Count && seen < 6; i++)
+        {
+            var s = steps[i];
+            if (skip(s)) continue;
+            if (s.HasPosition) { seen++; if (Far(i) < Far(to)) to = i; }
+            bool passing = s.While.Count + s.Until.Count == 0
+                && (s.Name is "MoveTo" or "Wait" or "AutoMoveFor" or "Jump" || !s.HasPosition && s.Name is "StopForCombat" or "Rotation" or "BossMod");
+            if (!passing) break;
+        }
+        // Back where you came from: the step still has to be reached.
+        for (int i = at - 1, seen = 0; i >= 0 && seen < 6; i--)
+            if (steps[i].HasPosition && !skip(steps[i])) { seen++; if (Far(i) <= Far(to)) return at; }
+        return Far(to) < Far(at) - 10 ? to : at;
     }
 
     // ---------------- steps ----------------
@@ -703,7 +772,8 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         Chat.ExecuteCommand("/automove on");
         try
         {
-            await Wait.For(() => GameUi.Loading || GameUi.Dead, Math.Clamp(ms, 0, 60_000), ct);
+            var whereabouts = new Whereabouts();
+            await Wait.For(() => GameUi.Loading || GameUi.Dead || whereabouts.Jumped() != null, Math.Clamp(ms, 0, 60_000), ct);
             if (jump) { GameUi.UseGeneralAction(2); await Wait.Ms(150, ct); }
         }
         finally { Chat.ExecuteCommand("/automove off"); }
