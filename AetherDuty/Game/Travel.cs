@@ -7,8 +7,48 @@ namespace AetherDuty.Game;
 /// <summary>Getting around outside duties.</summary>
 internal static class Travel
 {
+    /// <summary>Use Grand Company aetheryte tickets while you have them.</summary>
+    public static bool Tickets { get; set; }
+
+    /// <summary>Uses a ticket if there's one. Any trouble leaves the trip to Lifestream.</summary>
+    private static async Task<bool> ByTicket(CancellationToken ct)
+    {
+        uint ticket = City() switch { 128 => 21069, 132 => 21070, 130 => 21071, _ => 0u };
+        if (!Tickets || ticket == 0 || !Inventory.InBags().Exists(b => b.ItemId == ticket)) return false;
+        await Wait.For(() => GameUi.Ready, 10_000, ct);
+        Cleanup.Upkeep.UseItem(ticket);
+        // The game may ask whether to use it up.
+        if (!await Wait.For(() => GameUi.Loading || Services.Condition[Dalamud.Game.ClientState.Conditions.ConditionFlag.Casting] || GameUi.YesNo(true), 4000, ct)) return false;
+        await Wait.For(() => GameUi.Loading, 12_000, ct);
+        await Wait.For(() => GameUi.Ready, 60_000, ct);
+        return Services.ClientState.TerritoryType == City();
+    }
+
+    public static unsafe bool CanTeleport(uint aetheryte)
+    {
+        var t = FFXIVClientStructs.FFXIV.Client.Game.UI.Telepo.Instance();
+        if (t == null) return false;
+        if (t->TeleportList.Count == 0 && Services.ObjectTable.LocalPlayer != null) t->UpdateAetheryteList();
+        foreach (ref var a in t->TeleportList.AsSpan()) if (a.AetheryteId == aetheryte) return true;
+        return false;
+    }
+
+    public static async Task Teleport(uint aetheryte, uint territory, string orElse, CancellationToken ct)
+    {
+        for (int i = 0; i < 3 && Services.ClientState.TerritoryType != territory; i++)
+        {
+            await Wait.Must(() => GameUi.Ready, 30_000, "Your character is busy", ct);
+            Go(aetheryte);
+            await Wait.For(() => GameUi.Loading, 15_000, ct);
+            await Wait.For(() => GameUi.Ready, 60_000, ct);
+        }
+        if (Services.ClientState.TerritoryType != territory) throw new RunStopped(orElse);
+        static unsafe void Go(uint id) => FFXIVClientStructs.FFXIV.Client.Game.UI.Telepo.Instance()->Teleport(id, 0);
+    }
+
     public static async Task ToGrandCompany(CancellationToken ct)
     {
+        if (await ByTicket(ct)) return;
         // More than once, because pausing on the way calls Lifestream off.
         for (int i = 0; i < 3; i++)
         {
@@ -21,6 +61,47 @@ internal static class Travel
     }
 
     private static unsafe uint City() => FFXIVClientStructs.FFXIV.Client.Game.UI.PlayerState.Instance()->GrandCompany switch { 1 => 128, 2 => 132, 3 => 130, _ => 0 };
+
+    // ---------------- somewhere to wait ----------------
+
+    private static uint arrived;
+
+    private static uint Use => Services.Data.GetExcelSheet<Lumina.Excel.Sheets.TerritoryType>().GetRowOrDefault(Services.ClientState.TerritoryType)?.TerritoryIntendedUse.RowId ?? 0;
+
+    /// <summary>Any inn room or house counts: you're out of the way there.</summary>
+    public static bool At(WaitPlace p) => p switch
+    {
+        WaitPlace.Nowhere => true,
+        WaitPlace.Inn => Use == 2,
+        WaitPlace.Barracks => Use == 30,
+        _ => Use == 14 || Services.ClientState.TerritoryType == arrived,
+    };
+
+    /// <summary>After a duty the game puts you back where you were, so this usually only has to travel once.</summary>
+    public static async Task To(WaitPlace p, CancellationToken ct)
+    {
+        if (At(p)) return;
+        if (p == WaitPlace.Barracks) { await Duty.Squadron.ToBarracks(ct); return; }
+        for (int i = 0; i < 3; i++)
+        {
+            uint from = Services.ClientState.TerritoryType;
+            bool sent = p switch
+            {
+                WaitPlace.Inn => Ipc.LifestreamInn(),
+                WaitPlace.House => Ipc.Lifestream("home"),
+                WaitPlace.SharedHouse => Ipc.Lifestream("shared"),
+                WaitPlace.FreeCompany => Ipc.Lifestream("fc"),
+                _ => Ipc.Lifestream("apartment"),
+            };
+            if (!sent) break;
+            await Wait.For(() => Ipc.LifestreamBusy, 5000, ct);
+            await Wait.Must(() => !Ipc.LifestreamBusy && GameUi.Ready, 240_000, "Lifestream didn't get to where you wait", ct);
+            // Lifestream can be set to stop at the front door, which is fine too.
+            if (p != WaitPlace.Inn && Use == 13 && Services.ClientState.TerritoryType != from) arrived = Services.ClientState.TerritoryType;
+            if (At(p)) return;
+        }
+        throw new RunStopped("Lifestream didn't get to where you wait");
+    }
 
     public static async Task WalkTo(Vector3 to, float near, string orElse, CancellationToken ct)
     {

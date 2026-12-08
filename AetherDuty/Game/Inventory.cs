@@ -41,6 +41,7 @@ internal static unsafe class Inventory
     }
 
     public static List<BagItem> InBags() => Read(Bags);
+    public static List<BagItem> InArmoury() => Read(System.Array.FindAll(Everywhere, t => t.ToString().StartsWith("Armory")));
 
     /// <summary>How many of each item you hold (normal and high quality together).</summary>
     public static Dictionary<uint, int> Counts()
@@ -51,12 +52,13 @@ internal static unsafe class Inventory
     }
 
     /// <summary>True if a copy is worn, in the armoury chest, or has materia, a glamour or dye on it.</summary>
-    public static bool HasPersonalCopy(uint id)
+    /// <param name="armoury">Whether being in the armoury chest is enough.</param>
+    public static bool HasPersonalCopy(uint id, bool armoury = true)
     {
         foreach (var i in Read(Everywhere))
         {
             if (i.ItemId != id) continue;
-            if (!System.Linq.Enumerable.Contains(Bags, i.Bag)) return true;
+            if (i.Bag == InventoryType.EquippedItems || armoury && !System.Linq.Enumerable.Contains(Bags, i.Bag)) return true;
             var s = Slot(i.Bag, i.Slot);
             if (s->GlamourId != 0 || s->GetMateriaCount() > 0 || s->GetStain(0) != 0 || s->GetStain(1) != 0) return true;
         }
@@ -99,6 +101,14 @@ internal static unsafe class Inventory
     {
         var s = Slot(i.Bag, i.Slot);
         return s != null && s->Flags.HasFlag(InventoryItem.ItemFlags.HighQuality);
+    }
+
+    public static List<byte> Gearsets()
+    {
+        var res = new List<byte>();
+        var m = RaptureGearsetModule.Instance();
+        for (byte i = 0; m != null && i < 100; i++) if (m->IsValidGearset(i)) res.Add(i);
+        return res;
     }
 
     /// <summary>Base IDs of everything in a saved gear set. Null if they can't be read, so callers can refuse to go on.</summary>

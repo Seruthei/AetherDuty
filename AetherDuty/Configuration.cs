@@ -5,13 +5,19 @@ using Dalamud.Configuration;
 namespace AetherDuty;
 
 /// <summary>How to get into a duty. Saved as numbers, so new ones go at the end.</summary>
-public enum EntryMode { DutySupport, Unsynced, Trust, Squadron, DutyFinder, Variant }
+public enum EntryMode { DutySupport, Unsynced, Trust, Squadron, DutyFinder, Variant, Novice }
 public enum GoalCount { ObtainedThisSession, HeldInTotal }
 public enum PlayMode { OneDuty, Playlist, Leveling }
 public enum RepairMode { Off, Myself, Mender }
 /// <summary>Need also means greed or pass when the game doesn't allow more.</summary>
 public enum RollMode { Off, Need, Greed, Pass }
 public enum LearnMode { Off, Untradable, All }
+/// <summary>Saved as numbers, so new ones go at the end.</summary>
+public enum WaitPlace { Nowhere, Inn, House, SharedHouse, FreeCompany, Apartment, Barracks }
+/// <summary>In the order AutoRetainer numbers them.</summary>
+public enum MultiModeWork { Retainers, Submersibles, Both }
+public enum TargetOrder { MostMaxHp, LeastMaxHp, MostHp, LeastHp, Nearest }
+public enum MeleeSide { Anywhere, Flank, Rear }
 public enum AtEnd { Nothing, LogOut, CloseGame }
 
 [Serializable]
@@ -62,6 +68,10 @@ public sealed class Configuration : IPluginConfiguration
     public bool SquadronLowest { get; set; }
     /// <summary>Give up when the Duty Finder takes longer than this.</summary>
     public int QueueMinutes { get; set; } = 60;
+    /// <summary>Which way to take through The Merchant's Tale.</summary>
+    public int VariantPath { get; set; } = 1;
+    /// <summary>BossMod fights switched off by a route and not back on yet.</summary>
+    public HashSet<string> ModulesOff { get; set; } = new();
     /// <summary>The small window shown while a run is going.</summary>
     public bool Overlay { get; set; } = true;
 
@@ -76,7 +86,17 @@ public sealed class Configuration : IPluginConfiguration
     public uint Food { get; set; }
     /// <summary>Eat again when fewer minutes than this are left.</summary>
     public int FoodMinutes { get; set; } = 15;
+    /// <summary>Potions and squadron manuals to keep up, numbered like Food.</summary>
+    public HashSet<uint> Boosts { get; set; } = new();
     public int WaitBetween { get; set; }
+    /// <summary>Where to be between runs.</summary>
+    public WaitPlace WaitAt { get; set; } = WaitPlace.Nowhere;
+    /// <summary>Let AutoRetainer send retainers out again when they're back.</summary>
+    public bool Retainers { get; set; }
+    /// <summary>Let AutoRetainer log in to your other characters every so many minutes, then come back.</summary>
+    public bool MultiMode { get; set; }
+    public MultiModeWork MultiModeWork { get; set; } = MultiModeWork.Retainers;
+    public int MultiModeMinutes { get; set; } = 60;
     /// <summary>Chat commands, separated by semicolons.</summary>
     public string CommandsAtStart { get; set; } = "";
     public string CommandsBetween { get; set; } = "";
@@ -88,6 +108,12 @@ public sealed class Configuration : IPluginConfiguration
     public bool StopAtItemLevel { get; set; }
     public int StopItemLevel { get; set; } = 700;
     public bool StopWithoutRested { get; set; }
+    /// <summary>Stop once you have every card, minion and so on the duty drops.</summary>
+    public bool StopWhenLearned { get; set; }
+    /// <summary>Stop once GlamourLog has everything the duty drops.</summary>
+    public bool StopWhenStored { get; set; }
+    /// <summary>Stop once all of these Blue Mage spells are learned (AozAction rows).</summary>
+    public HashSet<uint> StopSpells { get; set; } = new();
     public int MinFreeSlots { get; set; } = 5;
     public AtEnd AtEnd { get; set; } = AtEnd.Nothing;
     public bool SoundAtEnd { get; set; } = true;
@@ -100,6 +126,15 @@ public sealed class Configuration : IPluginConfiguration
     // ---- combat ----
     /// <summary>Wrath Combo attacks instead of BossMod. BossMod moves you either way.</summary>
     public bool UseWrath { get; set; }
+    /// <summary>Rotation Solver attacks instead. Never on together with UseWrath.</summary>
+    public bool UseRotationSolver { get; set; }
+    [Newtonsoft.Json.JsonIgnore] public bool OthersAttack => UseWrath || UseRotationSolver;
+    /// <summary>Who to attack first, when Wrath Combo or Rotation Solver attacks.</summary>
+    public TargetOrder TankTargets { get; set; } = TargetOrder.MostMaxHp;
+    public TargetOrder OtherTargets { get; set; } = TargetOrder.LeastHp;
+    public MeleeSide MeleeSide { get; set; } = MeleeSide.Anywhere;
+    /// <summary>Wait for the other players in your party before walking up to a boss.</summary>
+    public bool WaitForParty { get; set; }
     /// <summary>How close to stand to the target, in yalms.</summary>
     public float MeleeRange { get; set; } = 2.6f;
     public float RangedRange { get; set; } = 10f;
@@ -114,6 +149,11 @@ public sealed class Configuration : IPluginConfiguration
     // ---- between runs (these use up or destroy items, so they all start off) ----
     public bool OpenCoffers { get; set; }
     public LearnMode Learn { get; set; } = LearnMode.Off;
+    public bool StoreArmoire { get; set; }
+    public bool StoreDresser { get; set; }
+    public bool SellCards { get; set; }
+    /// <summary>Only go once this many cards can be sold.</summary>
+    public int SellCardsFrom { get; set; } = 10;
     public bool Discard { get; set; }
     /// <summary>The only items that are ever thrown away.</summary>
     public HashSet<uint> DiscardItems { get; set; } = new();
@@ -127,6 +167,12 @@ public sealed class Configuration : IPluginConfiguration
     public bool OnlyThisDutysLoot { get; set; } = true;
     /// <summary>Go and turn in once fewer than this many bag slots are free.</summary>
     public int TurnInBelowSlots { get; set; } = 20;
+    public bool UseTickets { get; set; }
+    /// <summary>Also clear drops the game put in the armoury chest.</summary>
+    public bool ArmouryToo { get; set; }
+    public bool KeepHighQuality { get; set; } = true;
+    /// <summary>Ask Gearsetter whether something would improve one of your gear sets, and keep it if so.</summary>
+    public bool KeepUpgrades { get; set; }
 
     /// <summary>Kept by hand, or the subject of a goal: an item you're collecting is always safe.</summary>
     public bool IsKept(uint itemId) => KeptItems.Contains(itemId) || Goals.Exists(g => g.ItemId == itemId);

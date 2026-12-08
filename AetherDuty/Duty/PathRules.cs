@@ -7,6 +7,7 @@ using System.Text.Json;
 using AetherDuty.Game;
 using Dalamud.Game.ClientState.Conditions;
 using FFXIVClientStructs.FFXIV.Client.Game;
+using FFXIVClientStructs.FFXIV.Client.LayoutEngine;
 
 namespace AetherDuty.Duty;
 
@@ -17,13 +18,24 @@ internal static class PathRules
     {
         "MoveTo", "Wait", "WaitFor", "StopForCombat", "Boss", "TreasureCoffer", "Interactable", "Rotation", "BossMod", "ModifyIndex",
         "KillInRange", "ConditionAction", "ChatCommand", "SelectString", "SelectYesno", "ForceAttack", "Target", "AutoMoveFor", "Jump",
-        "SelectJournalResult",
+        "SelectJournalResult", "Action", "BLULoad", "VariantVote", "DisableBMModule",
     };
 
     private static readonly HashSet<string> KnownWaits = new(StringComparer.OrdinalIgnoreCase)
         { "Combat", "OOC", "IsReady", "Ready", "IsOccupied", "IsOcupied", "ConditionFlag", "Addon" };
 
-    private const uint Sastasha = 1036;
+    public const uint Sastasha = 1036, Xelphatol = 1113, Praetorium = 1044, MerchantsTale = 1315;
+
+    /// <summary>The ways through The Merchant's Tale that can be chosen, with the boss each ends at. 3, 5 and 9 have fights with rules of their own.</summary>
+    public static readonly (int Path, string Boss)[] VariantPaths =
+        [(1, "Pari of Plenty"), (2, "Pari of Plenty"), (4, "Pari of Plenty"), (6, "Darya the Sea-maid"), (7, "Darya the Sea-maid"), (8, "Darya the Sea-maid"),
+         (10, "Lone Swordmaster"), (11, "Lone Swordmaster"), (12, "Lone Swordmaster"), (13, "Deadly Dandan")];
+
+    /// <summary>The way being taken, set when a route starts.</summary>
+    public static int VariantPath { get; set; } = 1;
+
+    /// <summary>The step belongs to a way you didn't choose.</summary>
+    public static bool OnOtherPath(PathStep s) => s.Conditions.Exists(c => Kind(c) == "VariantPath" && !Holds(c));
 
     /// <summary>A time, a known event, or "point;distance" for getting close to a place.</summary>
     private static bool KnownWait(string[] a) =>
@@ -36,7 +48,12 @@ internal static class PathRules
     public static string? Unsupported(PathStep s, uint territory)
     {
         bool coral = s.Name == "DutySpecificCode" && territory == Sastasha && s.Arg(0) is "1" or "2" or "3";
-        if (!Known.Contains(s.Name) && !coral) return s.Name;
+        bool wind = s.Name == "DutySpecificCode" && territory == Xelphatol && s.Arg(0) is "1" or "2";
+        bool armor = s.Name == "DutySpecificCode" && territory == Praetorium && s.Arg(0) is "1" or "2";
+        // Only on ways that aren't offered.
+        bool special = s.Name == "DutySpecificCode" && territory == MerchantsTale;
+        if (!Known.Contains(s.Name) && !coral && !wind && !armor && !special) return s.Name;
+        if (s.Name == "Action" && ParseAction(s) == null) return "Action " + s.Arg(0);
         if (s.Name.Equals("WaitFor", StringComparison.OrdinalIgnoreCase) && !KnownWait(s.Arg(0).Split(';'))) return $"WaitFor {s.Arg(0).Split(';')[0]}";
         if (s.Name == "Interactable" && LeadingId(s.Arg(0)) == 0) return "Interactable by name";
         if (s.Name == "ModifyIndex" && !int.TryParse(s.Arg(0), out _)) return "ModifyIndex";
@@ -45,7 +62,7 @@ internal static class PathRules
         return null;
     }
 
-    private static string Kind(JsonElement c)
+    internal static string Kind(JsonElement c)
     {
         var t = c.GetProperty("$type").GetString() ?? "";
         t = t.Split(',')[0];
@@ -57,12 +74,14 @@ internal static class PathRules
         var k = Kind(c);
         switch (k)
         {
-            case "Or": return c.GetProperty("conditions").EnumerateArray().Select(UnsupportedCondition).FirstOrDefault(x => x != null);
+            case "Or" or "And": return c.GetProperty("conditions").EnumerateArray().Select(UnsupportedCondition).FirstOrDefault(x => x != null);
             case "Not": return UnsupportedCondition(c.GetProperty("condition"));
             case "ConditionFlag": return Enum.TryParse<ConditionFlag>(c.GetProperty("flag").ToString(), out _) ? null : "condition flag " + c.GetProperty("flag");
             case "ObjectData": return c.GetProperty("property").ToString() is "IsTargetable" or "NamePlateIconId" or "EventState" ? null : "object " + c.GetProperty("property");
             case "Job": return c.GetProperty("job").ToString().Split(',', StringSplitOptions.TrimEntries).All(j => Roles.Contains(j)) ? null : "job conditions";
-            case "Distance" or "ItemCount" or "ToDo": return null;
+            case "Collision": return Enum.TryParse<InstanceType>(c.GetProperty("type").ToString(), out _) ? null : "collision " + c.GetProperty("type");
+            case "ActionStatus": return Enum.TryParse<ActionType>(c.GetProperty("type").ToString(), out _) ? null : "action status " + c.GetProperty("type");
+            case "Distance" or "ItemCount" or "ToDo" or "VariantPath": return null;
             default: return k + " condition";
         }
     }
@@ -89,6 +108,9 @@ internal static class PathRules
     public static bool Again(PathStep s) =>
         s.While.Count + s.Until.Count > 0 && s.While.All(Holds) && (s.Until.Count == 0 || !s.Until.All(Holds));
 
+    public static (ActionType Type, uint Id)? ParseAction(PathStep s) =>
+        Enum.TryParse<ActionType>(s.Arg(0), true, out var t) && uint.TryParse(s.Arg(1), out var id) ? (t, id) : null;
+
     /// <summary>How far along one of the duty's objectives is.</summary>
     private static unsafe int Objective(int index)
     {
@@ -103,8 +125,14 @@ internal static class PathRules
         switch (Kind(c))
         {
             case "Or": return c.GetProperty("conditions").EnumerateArray().Any(Holds);
+            case "And": return c.GetProperty("conditions").GetArrayLength() > 0 && c.GetProperty("conditions").EnumerateArray().All(Holds);
             case "Not": return !Holds(c.GetProperty("condition"));
+            case "Collision": return Enum.TryParse<InstanceType>(c.GetProperty("type").ToString(), out var kind) && Blocks(kind, c.GetProperty("id").GetUInt64());
             case "ConditionFlag": return Enum.TryParse<ConditionFlag>(c.GetProperty("flag").ToString(), out var f) && Services.Condition[f];
+            case "VariantPath": return c.GetProperty("pathIndices").EnumerateArray().Any(i => i.GetInt32() == VariantPath);
+            case "ActionStatus":
+                return Enum.TryParse<ActionType>(c.GetProperty("type").ToString(), out var at) &&
+                    ActionManager.Instance()->GetActionStatus(at, c.GetProperty("id").GetUInt32()) == c.GetProperty("statusCode").GetUInt32();
             case "Job": return c.GetProperty("job").ToString().Split(',', StringSplitOptions.TrimEntries).Any(InRole);
             case "ToDo": return Compare(Objective(c.GetProperty("index").GetInt32()), c.GetProperty("operatorValue").ToString(), c.GetProperty("count").GetInt32());
             case "ItemCount":
@@ -117,6 +145,19 @@ internal static class PathRules
                 return a is { } x && b is { } y && Compare(Vector3.Distance(x, y), c.GetProperty("operatorValue").ToString(), c.GetProperty("distance").GetSingle());
             default: return false;
         }
+    }
+
+    /// <summary>Whether an invisible wall of the map is up. One that isn't there doesn't block anything.</summary>
+    private static unsafe bool Blocks(InstanceType type, ulong id)
+    {
+        var world = LayoutWorld.Instance();
+        if (world == null) return false;
+        var wall = In(world->ActiveLayout);
+        if (wall == null) wall = In(world->GlobalLayout);
+        return wall != null && wall->IsColliderActive();
+
+        ILayoutInstance* In(LayoutManager* m) =>
+            m != null && m->InstancesByType.TryGetValue(type, out var all, false) && all.Value != null && all.Value->TryGetValue(id, out var one, false) ? one.Value : null;
     }
 
     private static Vector3? Place(JsonElement c, string which)

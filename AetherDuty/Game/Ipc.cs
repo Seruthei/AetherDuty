@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using FFXIVClientStructs.FFXIV.Client.Game;
+using FFXIVClientStructs.FFXIV.Client.UI.Misc;
 
 namespace AetherDuty.Game;
 
@@ -61,15 +63,74 @@ internal static class Ipc
         Try("BossMod set", () => Services.PluginInterface.GetIpcSubscriber<string, bool>("BossMod.Presets.SetActive").InvokeFunc(name));
     /// <summary>Whether BossMod has a module for this enemy, which means it's a boss.</summary>
     public static bool KnowsBoss(uint baseId) => Try("BossMod module", () => Services.PluginInterface.GetIpcSubscriber<uint, bool>("BossMod.HasModuleByDataId").InvokeFunc(baseId));
+    /// <summary>Switches one of BossMod's fights off or back on.</summary>
+    public static bool DisableModule(string module, bool off) =>
+        Try("BossMod module switch", () => Services.PluginInterface.GetIpcSubscriber<string, bool, bool>("BossMod.Configuration.DisableModule").InvokeFunc(module, off));
     public static void ClearPreset() => Ask("BossMod.Presets.ClearActive");
 
     // ---------------- Wrath Combo ----------------
+
+    /// <summary>The order enemies are attacked in: what Wrath Combo and Rotation Solver call it.</summary>
+    private static readonly (WrathTarget Wrath, int Solver)[] Orders =
+        [(WrathTarget.Highest_Max, 6), (WrathTarget.Lowest_Max, 7), (WrathTarget.Highest_Current, 2), (WrathTarget.Lowest_Current, 3), (WrathTarget.Nearest, 8)];
+
+    // Wrath looks these up by name, so they're spelled the way it does.
+    private enum WrathTarget { Highest_Max = 1, Lowest_Max = 2, Highest_Current = 3, Lowest_Current = 4, Nearest = 6 }
+    private enum WrathOption { InCombatOnly = 0, DPSRotationMode = 1, AutoRez = 9, AutoRezDPSJobs = 10, AutoCleanse = 11, IncludeNPCs = 12, OnlyAttackInCombat = 13, DPSAlwaysHardTarget = 19, HealerAlwaysHardTarget = 20 }
+
+    /// <summary>Switches attacking on or off in whichever other plugin does it. Nothing to do when that's BossMod.</summary>
+    public static void Attacks(Configuration cfg, bool on)
+    {
+        if (!cfg.OthersAttack) return;
+        var order = Orders[Math.Clamp((int)(Duty.PathRules.InRole("Tanks") ? cfg.TankTargets : cfg.OtherTargets), 0, Orders.Length - 1)];
+        if (cfg.UseRotationSolver) { RotationSolver(on, order.Solver); return; }
+        bool fresh = lease == null;
+        Wrath(on);
+        if (!fresh || lease is not { } id) return;
+        // Its own settings come back when the lease is released. Hard targets are what BossMod steers by.
+        void Set(WrathOption o, object v) => Try("Wrath option", () =>
+            { Services.PluginInterface.GetIpcSubscriber<Guid, object, object, int>("WrathCombo.SetAutoRotationConfigState").InvokeFunc(id, o, v); return true; });
+        Set(WrathOption.InCombatOnly, false);
+        Set(WrathOption.OnlyAttackInCombat, false);
+        Set(WrathOption.DPSRotationMode, order.Wrath);
+        foreach (var o in new[] { WrathOption.AutoRez, WrathOption.AutoRezDPSJobs, WrathOption.AutoCleanse, WrathOption.IncludeNPCs, WrathOption.DPSAlwaysHardTarget, WrathOption.HealerAlwaysHardTarget }) Set(o, true);
+    }
+
+    // ---------------- Rotation Solver ----------------
+
+    private const string Solver = "RotationSolverReborn.";
+    private static bool solving;
+    public static bool RotationSolverInstalled => Services.PluginInterface.GetIpcSubscriber<int, int, object>(Solver + "AutodutyChangeOperatingMode").HasAction;
+
+    private static void RotationSolver(bool on, int order) => Try("Rotation Solver", () =>
+    {
+        const int Off = 0, Unattended = 4;
+        if (on) Services.PluginInterface.GetIpcSubscriber<int, int, object>(Solver + "AutodutyChangeOperatingMode").InvokeAction(Unattended, order);
+        else Services.PluginInterface.GetIpcSubscriber<int, object>(Solver + "ChangeOperatingMode").InvokeAction(Off);
+        solving = on;
+        return true;
+    });
+
+    public static void ReleaseAttacks()
+    {
+        ReleaseWrath();
+        if (solving) RotationSolver(false, 0);
+    }
+
+    // ---------------- GlamourLog ----------------
+
+    public static bool GlamourLogInstalled => Services.PluginInterface.GetIpcSubscriber<bool>("GlamourLog.EntrustAll").HasFunction;
+    public static bool GlamourBusy => Ask("GlamourLog.IsBusy");
+    public static bool GlamourStoreAll() => Ask("GlamourLog.EntrustAll");
+    public static bool GlamourStorable(uint item) => Try("GlamourLog item", () => Services.PluginInterface.GetIpcSubscriber<uint, bool>("GlamourLog.IsItemStorable").InvokeFunc(item));
+    /// <summary>Everything a duty drops is stored.</summary>
+    public static bool GlamourComplete(uint duty) => Try("GlamourLog duty", () => Services.PluginInterface.GetIpcSubscriber<uint, bool>("GlamourLog.IsContentComplete").InvokeFunc(duty));
 
     private static Guid? lease;
     public static bool WrathInstalled => Services.PluginInterface.GetIpcSubscriber<bool>("WrathCombo.GetAutoRotationState").HasFunction;
 
     /// <summary>Borrows Wrath's auto-rotation. Wrath gives the settings back when the lease is released.</summary>
-    public static bool Wrath(bool on)
+    private static bool Wrath(bool on)
     {
         lease ??= Try("Wrath lease", () => Services.PluginInterface.GetIpcSubscriber<string, string, Guid?>("WrathCombo.RegisterForLease").InvokeFunc("AetherDuty", "AetherDuty"));
         if (lease is not { } id) return false;
@@ -81,7 +142,7 @@ internal static class Ipc
         });
     }
 
-    public static void ReleaseWrath()
+    private static void ReleaseWrath()
     {
         if (lease is not { } id) return;
         lease = null;
@@ -99,7 +160,47 @@ internal static class Ipc
         return true;
     });
 
+    /// <summary>To an inn room. The number would pick a certain inn; without one Lifestream chooses.</summary>
+    public static bool LifestreamInn() => Try("Lifestream inn", () =>
+    {
+        Services.PluginInterface.GetIpcSubscriber<int?, object>("Lifestream.EnqueueInnShortcut").InvokeAction(null);
+        return true;
+    });
+
+    public static bool ChangeCharacter(string name, string world) => Try("Lifestream character", () =>
+    {
+        Services.PluginInterface.GetIpcSubscriber<string, string, int>("Lifestream.ChangeCharacter").InvokeFunc(name, world);
+        return true;
+    });
+
+    // ---------------- Gearsetter ----------------
+
+    public static bool GearsetterInstalled => Upgrades().HasFunction;
+
+    private static Dalamud.Plugin.Ipc.ICallGateSubscriber<byte, List<(uint, InventoryType?, int?, RaptureGearsetModule.GearsetItemIndex)>> Upgrades() =>
+        Services.PluginInterface.GetIpcSubscriber<byte, List<(uint, InventoryType?, int?, RaptureGearsetModule.GearsetItemIndex)>>("Gearsetter.GetRecommendationsForGearset");
+
+    /// <summary>The items Gearsetter would put in a gear set, or null when it couldn't be asked.</summary>
+    public static List<uint>? UpgradesFor(byte gearset) => Try("Gearsetter", () => Upgrades().InvokeFunc(gearset).ConvertAll(i => i.Item1 % 1_000_000));
+
     // ---------------- AutoRetainer ----------------
+
+    public static bool AutoRetainerInstalled => Services.PluginInterface.GetIpcSubscriber<bool>("AutoRetainer.PluginState.IsBusy").HasFunction;
+    public static bool AutoRetainerBusy => Ask("AutoRetainer.PluginState.IsBusy");
+    public static bool RetainersReady => Ask("AutoRetainer.PluginState.AreAnyRetainersAvailableForCurrentChara");
+    public static bool MultiModeOn => Ask("AutoRetainer.PluginState.GetMultiModeStatus");
+    /// <param name="what">0 retainers, 1 submersibles, 2 both.</param>
+    public static bool StartMultiMode(int what) => Try("AutoRetainer multi mode", () =>
+    {
+        Services.PluginInterface.GetIpcSubscriber<int?, object>("AutoRetainer.PluginState.EnableSingleMultiMode").InvokeAction(what);
+        return true;
+    });
+    public static void StopMultiMode() => Try("AutoRetainer multi mode off", () =>
+    {
+        Services.PluginInterface.GetIpcSubscriber<bool, object>("AutoRetainer.SetMultiModeEnabled").InvokeAction(false);
+        return true;
+    });
+    public static void AutoRetainerAbort() => Do("AutoRetainer.PluginState.AbortAllTasks");
 
     /// <summary>Also respect AutoRetainer's own protection list when it's installed.</summary>
     public static bool ProtectedByAutoRetainer(uint itemId)

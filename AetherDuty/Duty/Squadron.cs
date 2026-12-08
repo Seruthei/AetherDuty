@@ -78,6 +78,11 @@ internal static class Squadron
         await Wait.For(() => GameUi.IsReady("ContentsFinderConfirm") || GameUi.Loading || GameUi.YesNo(true), 5000, ct);
     }
 
+    public static bool HasBarracks => Places.ContainsKey(Company());
+
+    public static Task ToBarracks(CancellationToken ct) =>
+        Places.TryGetValue(Company(), out var p) ? Enter(p, _ => { }, ct) : throw new RunStopped("The barracks need a Grand Company");
+
     private static async Task Enter(Place p, Action<string> status, CancellationToken ct)
     {
         if (Services.ClientState.TerritoryType == p.Barracks) return;

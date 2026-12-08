@@ -3,8 +3,8 @@
 A Dalamud plugin for Final Fantasy XIV that runs duties on a loop. It shows each dungeon's loot table, keeps the items you
 pick safe from desynthesis, Grand Company turn-ins and discarding, and stops once you have as many as you want.
 
-> **Early version.** Much of this hasn't been tested in the game yet, so stay nearby while it runs. Desynthesis, turn-ins
-> and discarding get rid of items for good. They're switched off until you turn them on.
+> **Early version.** Much of this hasn't been tested in the game yet, so stay nearby while it runs. Desynthesis, turn-ins,
+> selling cards and discarding get rid of items for good. They're switched off until you turn them on.
 
 > **At your own risk.** This automates gameplay, which is against the game's terms of service. Dalamud's official repository
 > wouldn't accept it.
@@ -13,7 +13,12 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
 
 - [vnavmesh](https://github.com/awgil/ffxiv_navmesh), which does the walking
 - BossMod, which moves, dodges and attacks
-- Optional: Wrath Combo (attacks instead of BossMod) and Lifestream (travel to your Grand Company and squadron)
+- Optional:
+  - Wrath Combo or Rotation Solver: attacks instead of BossMod
+  - Lifestream: travels to your Grand Company, inns and houses, and between characters
+  - AutoRetainer: looks after your retainers and other characters
+  - Gearsetter: knows which gear is an upgrade, so it can be kept
+  - GlamourLog: stores gear in the glamour dresser
 
 ## Install
 
@@ -29,17 +34,23 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
 ## What it does
 
 - **Running:** one duty, a playlist, or leveling that picks the highest dungeon for your job.
-- **Ways in:** Duty Support, Trust, Squadron, unsynced, variant dungeons and the Duty Finder. The Duty Finder can match you
-  with other players, who may notice automated play.
+- **Finding a duty:** filter by type, difficulty, way in and expansion.
+- **Ways in:** Duty Support, Trust, Squadron, unsynced, variant dungeons, Hall of the Novice and the Duty Finder. The Duty
+  Finder can match you with other players, who may notice automated play.
 - **Pausing:** take over whenever you like. Resume carries on from where you're standing. If it gets stuck, it pauses and
   says why.
 - **Loot:** drops for each boss and coffer, with chances where they're known. Keep an item, or stop after a number of them.
 - **Loot rolls:** need, greed or pass for you. Items you keep or have a goal for, and unlocks you don't have yet, get the best
   roll. If you use LazyLoot, turn off its automatic rolling first.
-- **Between runs:** best gear, repairs, materia, food, desynthesis, Expert Delivery, and your own chat commands. It can also open
-  gear coffers, learn new cards, minions and music, and discard items you put on a list.
+- **Between runs:** best gear, repairs, materia, food, potions, desynthesis, Expert Delivery, and your own chat commands. It can
+  also open gear coffers, learn new cards, minions and music, sell spare cards, and discard items you put on a list.
+- **Storing gear:** in the armoire or the glamour dresser. GlamourLog chooses what goes in the dresser, so your keep list doesn't
+  apply there.
+- **Retainers and other characters:** lets AutoRetainer look after them between runs, then carries on.
+- **Waiting:** at an inn, a house or your squadron's barracks.
 - **Route builder:** records a route while you play a duty yourself. Edit it, try it out, or share it.
-- **Stopping:** after a number of runs, or at a loot goal, level, item level, or when rested EXP or bag space runs out.
+- **Stopping:** after a number of runs, at a loot goal, level or item level, when rested EXP or bag space runs out, or once you have
+  every unlock from a duty, every piece stored, or the Blue Mage spells you picked.
 
 ## Something went wrong?
 
@@ -52,6 +63,9 @@ you typed into settings. The page shows everything that's copied before you send
 The routes AetherDuty comes with are from [AutoDuty](https://github.com/erdelf/AutoDuty), made by its authors and contributors.
 Thank you! Make your own with the route builder, or enter a folder of routes in the same format under **Settings > Routes** and
 press **Reload**. Routes you make are kept with your settings, so updates don't change them.
+
+**Check now**, in the same place, downloads routes that changed here since your version came out. AetherDuty only goes online for
+that when you press it.
 
 ## Commands
 

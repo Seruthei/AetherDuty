@@ -35,6 +35,15 @@ internal static class Upkeep
         if (cfg.Repair != RepairMode.Off && LowestCondition() < cfg.RepairBelow) await Repair(cfg, status, ct);
         if (cfg.ExtractMateria && ReadyForMateria() > 0) await Extract(status, ct);
         if (cfg.Food != 0 && MinutesFed() < cfg.FoodMinutes) await Eat(cfg.Food, status, ct);
+        foreach (var b in Boosts().Where(b => cfg.Boosts.Contains(b.Id) && Minutes(BoostStatus(b.Id)) < 5).ToList())
+        {
+            if (Minutes(BoostStatus(b.Id)) >= 5) continue;               // only one medicine works at a time
+            status($"Using {b.Name}");
+            await Wait.For(() => GameUi.Ready, 5000, ct);
+            UseItem(b.Id);
+            if (!await Wait.For(() => Minutes(BoostStatus(b.Id)) >= 5, 6000, ct)) RunLog.Add($"Couldn't use {b.Name}", LogKind.Warning);
+            await Wait.For(() => GameUi.Ready, 5000, ct);
+        }
     }
 
     /// <summary>Why the chosen upkeep can't work, or null.</summary>
@@ -170,6 +179,28 @@ internal static class Upkeep
     {
         var a = GameUi.Get(window);
         if (a != null) Callback.Fire(a, true, values);
+    }
+
+    // ---------------- potions and manuals ----------------
+
+    private const uint Medicated = 49, MedicineAction = 846;
+    private static readonly Dictionary<uint, uint> Manuals = new()
+        { [14945] = 1086, [14948] = 1080, [14949] = 1081, [14950] = 1082, [14951] = 1083, [14952] = 1084, [14953] = 1085 };
+
+    private static uint BoostStatus(uint id) => Manuals.GetValueOrDefault(id % HighQuality, Medicated);
+
+    /// <summary>Squadron manuals, and medicine that lasts for hours, such as spiritbond potions.</summary>
+    public static bool IsBoost(uint id) => Manuals.ContainsKey(id) ||
+        Services.Data.GetExcelSheet<Item>().GetRowOrDefault(id)?.ItemAction.ValueNullable is { } a && a.Action.RowId == MedicineAction && a.Data[0] == Medicated && a.Data[2] >= 3600;
+
+    public static List<(uint Id, string Name, int Count)> Boosts() => Inventory.InBags().Where(b => IsBoost(b.ItemId))
+        .GroupBy(b => b.ItemId + (IsHq(b) ? HighQuality : 0)).Select(g => (g.Key, MealName(g.Key), g.Sum(b => b.Quantity))).OrderBy(m => m.Item2).ToList();
+
+    private static float Minutes(uint effect)
+    {
+        var s = Services.ObjectTable.LocalPlayer?.StatusList.FirstOrDefault(s => s.StatusId == effect);
+        // Effects without a time limit count as lasting.
+        return s == null ? 0 : s.RemainingTime <= 0 ? 999 : s.RemainingTime / 60;
     }
 
     // ---------------- food ----------------

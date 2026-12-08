@@ -27,6 +27,7 @@ internal static class Entrance
                 case EntryMode.Trust: await Trust.Register(d, cfg, ct); break;
                 case EntryMode.Squadron: await Squadron.Register(d, cfg, status, ct); break;
                 case EntryMode.Variant: await RegisterVariant(d, ct); break;
+                case EntryMode.Novice: await RegisterExercise(d, ct); break;
                 default: await RegisterInFinder(d, mode == EntryMode.Unsynced, status, ct); break;
             }
             await Accept(d, mode, cfg, status, ct);
@@ -39,6 +40,7 @@ internal static class Entrance
         await Wait.Must(() => GameUi.InDuty && !GameUi.Loading && Services.ClientState.TerritoryType == d.Territory, 120_000, $"Didn't arrive in {d.Name}", ct);
         await Wait.Must(() => GameUi.Ready, 180_000, "Couldn't move after arriving", ct);
         await Wait.Must(() => Ipc.NavReady, 600_000, "vnavmesh didn't finish the map", ct);
+        if (mode == EntryMode.Novice) { await Wait.For(() => Services.DutyState.IsDutyStarted, 5000, ct); return; }
         // The barrier at the start drops when the duty begins.
         await Wait.Must(() => Services.DutyState.IsDutyStarted, 120_000, "The duty didn't start", ct);
     }
@@ -145,6 +147,20 @@ internal static class Entrance
             await Wait.Must(() => Waiting() || GameUi.IsReady("ContentsFinderConfirm") || GameUi.Loading, 20_000, $"Couldn't register for {d.Name}. The game's message in chat says why", ct);
         }
         finally { Apply(before); }
+    }
+
+    // ---------------- Hall of the Novice ----------------
+
+    // Where the game's own window asks for an exercise. Found through AutoDuty.
+    private const string ExerciseSignature = "E8 ?? ?? ?? ?? 48 8B 07 48 8B CF C7 47 ?? ?? ?? ?? ?? FF 50 28 40 B6 01";
+    private static nint exercise;
+
+    private static async Task RegisterExercise(DutyInfo d, CancellationToken ct)
+    {
+        if (exercise == 0 && !Services.SigScanner.TryScanText(ExerciseSignature, out exercise)) throw new RunStopped("Hall of the Novice doesn't work with this version of the game yet");
+        Ask(d.Exercise);
+        await Wait.Must(() => Waiting() || GameUi.IsReady("ContentsFinderConfirm") || GameUi.Loading, 20_000, $"Couldn't register for {d.Name}. Talk to the Smith in an adventurers' guild first if you haven't been to the Hall of the Novice", ct);
+        static unsafe void Ask(uint row) => ((delegate* unmanaged<uint, byte>)exercise)(row);
     }
 
     // ---------------- variant dungeons ----------------

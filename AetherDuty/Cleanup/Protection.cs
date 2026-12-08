@@ -32,11 +32,42 @@ public sealed class Protection(Configuration cfg, LootTables loot)
         if (Services.Data.GetExcelSheet<Item>().GetRowOrDefault(id) is not { } item || item.EquipSlotCategory.RowId == 0) return "not gear";
         if (Inventory.GearsetItems() is not { } sets) return "gear sets couldn't be read";
         if (sets.Contains(id)) return "in a gear set";
-        if (Inventory.HasPersonalCopy(id)) return "you're using one";
+        // A piece in the armoury chest can only go if you had none at Start and a duty you ran drops it, whatever the other settings say.
+        bool isNew = cfg.ArmouryToo && held.GetValueOrDefault(id) == 0 && table.Contains(id);
+        if (Inventory.HasPersonalCopy(id, armoury: !isNew)) return "you're using one";
         if (Ipc.ProtectedByAutoRetainer(id)) return "protected in AutoRetainer";
+        // For every copy of it: the delivery list doesn't say which one it hands over.
+        if (cfg.KeepHighQuality && Places().Any(b => b.ItemId == id && Inventory.IsHighQuality(b))) return "you have a high-quality one";
+        if (WhyUpgrade(id) is { } up) return up;
         if (!cfg.OnlyThisDutysLoot) return null;
         if (!table.Contains(id)) return "not from a duty you ran";
         return Inventory.Counts().GetValueOrDefault(id) > held.GetValueOrDefault(id) ? null : "you had it before";
+    }
+
+    // Asked again whenever your items change.
+    private HashSet<uint>? upgrades;
+    private int upgradesFor;
+
+    private string? WhyUpgrade(uint id)
+    {
+        if (!cfg.KeepUpgrades) return null;
+        var hash = new System.HashCode();
+        foreach (var (item, n) in Inventory.Counts().OrderBy(c => c.Key)) { hash.Add(item); hash.Add(n); }
+        int now = hash.ToHashCode();
+        if (upgrades == null || now != upgradesFor) (upgrades, upgradesFor) = (Upgrades(), now);
+        // No answer means no permission.
+        return upgrades == null ? "Gearsetter couldn't be asked" : upgrades.Contains(id) ? "an upgrade for one of your gear sets" : null;
+    }
+
+    private static HashSet<uint>? Upgrades()
+    {
+        var res = new HashSet<uint>();
+        foreach (var set in Inventory.Gearsets())
+        {
+            if (Ipc.UpgradesFor(set) is not { } items) return null;
+            res.UnionWith(items);
+        }
+        return res;
     }
 
     /// <summary>How many more of an item you have than at the start.</summary>
@@ -49,7 +80,7 @@ public sealed class Protection(Configuration cfg, LootTables loot)
         // Counts don't tell the qualities apart, so these could be ones you had before.
         : cfg.OnlyThisDutysLoot && Inventory.IsHighQuality(b) ? "high quality"
         : Inventory.HasPersonalCopy(b.ItemId) ? "you're using one"
-        : Ipc.ProtectedByAutoRetainer(b.ItemId) ? "protected in AutoRetainer" : null);
+        : Ipc.ProtectedByAutoRetainer(b.ItemId) ? "protected in AutoRetainer" : WhyUpgrade(b.ItemId));
 
     /// <summary>The part that depends only on your settings and the numbers.</summary>
     public string? WhyNotDiscarded(uint id, int stack, int added)
@@ -63,7 +94,9 @@ public sealed class Protection(Configuration cfg, LootTables loot)
 
     public static bool CanTurnIn(uint id) => Services.Data.GetExcelSheet<Item>().GetRowOrDefault(id) is { } i && i.Rarity is 2 or 3 or 4;
 
-    /// <summary>Bag items that may go and fit the filter.</summary>
+    private List<BagItem> Places() => cfg.ArmouryToo ? [.. Inventory.InBags(), .. Inventory.InArmoury()] : Inventory.InBags();
+
+    /// <summary>Items that may go and fit the filter.</summary>
     internal List<BagItem> Candidates(System.Func<uint, bool> fits) =>
-        Inventory.InBags().Where(b => fits(b.ItemId) && WhyKept(b.ItemId) == null).ToList();
+        Places().Where(b => fits(b.ItemId) && WhyKept(b.ItemId) == null).ToList();
 }

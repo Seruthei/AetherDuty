@@ -20,6 +20,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly RouteEditor editor;
     private readonly RouteRecorder recorder;
     private readonly WorldRoute world;
+    private readonly RouteUpdates updates;
     private readonly IDalamudPluginInterface pi;
 
     public Plugin(IDalamudPluginInterface pi)
@@ -43,7 +44,8 @@ public sealed class Plugin : IDalamudPlugin
         recorder = new RouteRecorder(editor);
         var routes = new RoutesPage(cfg, catalog, session, editor, recorder);
         world = new WorldRoute(cfg, session, editor, recorder, routes);
-        main = new MainWindow(cfg, catalog, loot, session, routes, recorder, new ReportPage(cfg, session, catalog));
+        updates = new RouteUpdates(catalog);
+        main = new MainWindow(cfg, catalog, loot, session, routes, updates, recorder, new ReportPage(cfg, session, catalog));
         windows.AddWindow(main);
         windows.AddWindow(new Overlay(cfg, session, main, recorder));
 
@@ -68,6 +70,7 @@ public sealed class Plugin : IDalamudPlugin
         if (session.Running || main.IsOpen) session.Goals.Tick(counting: session.Running && !session.Testing);
         recorder.Tick(session.Running);
         editor.Tick();
+        updates.Tick(session.Running);
     }
 
     private void OnCommand(string _, string args)
@@ -95,6 +98,7 @@ public sealed class Plugin : IDalamudPlugin
         Services.Commands.RemoveHandler(CmdShort);
         windows.RemoveAllWindows();
         Fonts.Dispose();
+        updates.Dispose();
         recorder.Dispose();
         editor.Close();                                                  // saves what's still waiting
         session.Dispose();

@@ -23,6 +23,7 @@ public sealed class MainWindow : AppWindow
     private readonly LootTables loot;
     private readonly Session session;
     private readonly RoutesPage routes;
+    private readonly RouteUpdates updates;
     private readonly RouteRecorder recorder;
     private readonly ReportPage report;
     private Page page = Page.Run;
@@ -33,9 +34,9 @@ public sealed class MainWindow : AppWindow
     private long nextCheck;
     private bool lazyLoot;
 
-    public MainWindow(Configuration cfg, Catalog catalog, LootTables loot, Session session, RoutesPage routes, RouteRecorder recorder, ReportPage report)
+    public MainWindow(Configuration cfg, Catalog catalog, LootTables loot, Session session, RoutesPage routes, RouteUpdates updates, RouteRecorder recorder, ReportPage report)
         : base("AetherDuty", "AetherDutyMain", new Vector2(980, 680), new Vector2(760, 440)) =>
-        (this.cfg, this.catalog, this.loot, this.session, this.routes, this.recorder, this.report) = (cfg, catalog, loot, session, routes, recorder, report);
+        (this.cfg, this.catalog, this.loot, this.session, this.routes, this.updates, this.recorder, this.report) = (cfg, catalog, loot, session, routes, updates, recorder, report);
 
     public void OpenReport()
     {
@@ -85,15 +86,7 @@ public sealed class MainWindow : AppWindow
         Overlay.Buttons(session);
     }
 
-    /// <summary>A violet crystal in a ring.</summary>
-    protected override void DrawLogo(ImDrawListPtr dl, Vector2 c, float r)
-    {
-        dl.AddCircleFilled(c, r, Theme.U32(Theme.AccentSoft), 40);
-        dl.AddCircle(c, r, Theme.U32(Theme.Accent), 40, Theme.Px(1.6f));
-        Vector2 top = c + new Vector2(0, -r * .68f), bottom = c + new Vector2(0, r * .68f), left = c + new Vector2(-r * .4f, -r * .1f), right = c + new Vector2(r * .4f, -r * .1f);
-        dl.AddTriangleFilled(top, left, bottom, Theme.U32(Theme.AccentHover));
-        dl.AddTriangleFilled(top, bottom, right, Theme.U32(Theme.GradientB));
-    }
+    protected override void DrawLogo(ImDrawListPtr dl, Vector2 c, float r) => Crest.Draw(dl, c, r);
 
     protected override void DrawNav()
     {
@@ -182,7 +175,7 @@ public sealed class MainWindow : AppWindow
                 ImGui.AlignTextToFramePadding();
                 ImGui.TextUnformatted(runs == 1 ? "run" : "runs");
             }
-            else if (!cfg.Goals.Exists(g => g.Enabled) && !cfg.StopAtLevel && !cfg.StopAtItemLevel && !cfg.StopWithoutRested)
+            else if (!cfg.Goals.Exists(g => g.Enabled) && !cfg.StopAtLevel && !cfg.StopAtItemLevel && !cfg.StopWithoutRested && !cfg.StopWhenLearned && !cfg.StopWhenStored && cfg.StopSpells.Count == 0)
                 Widgets.Colored("No goal is set, so this only ends when you stop it or your bags are full.", Theme.Amber);
 
             // Only what this duty has for your job.
@@ -224,6 +217,10 @@ public sealed class MainWindow : AppWindow
                 break;
             case EntryMode.Variant:
                 Widgets.Muted(Party.Size > 1 ? $"Goes in with your party of {Party.Size}." : "Goes in alone. The route decides which ending you get.");
+                if (d.Territory == PathRules.MerchantsTale) VariantOptions();
+                break;
+            case EntryMode.Novice:
+                Widgets.Muted("A short exercise for one player. Use a playlist to do all of them in a row.");
                 break;
             case EntryMode.DutyFinder:
                 if (Party.Size < d.Players) Widgets.Colored("Other players will fill your party. They rely on you to do mechanics and may notice automated play.", Theme.Amber, wrap: true);
@@ -238,6 +235,26 @@ public sealed class MainWindow : AppWindow
                 ImGui.TextUnformatted("minutes");
                 break;
         }
+    }
+
+    private void VariantOptions()
+    {
+        var all = PathRules.VariantPaths;
+        int at = Math.Max(0, Array.FindIndex(all, v => v.Path == cfg.VariantPath));
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("Way through The Merchant's Tale");
+        ImGui.SameLine();
+        if (Widgets.Select("##way", ref at, all.Select(v => $"{v.Path}, ends at {v.Boss}").ToList(), Theme.Px(260))) Set(() => cfg.VariantPath = all[at].Path);
+        Widgets.Tip("3, 5 and 9 aren't here: their fights have rules AetherDuty doesn't know yet.");
+        if (cfg.VariantPath == 13) Widgets.Muted("This way bows and says \"I am returned!\" out loud, which the dungeon asks for.");
+    }
+
+    /// <summary>Every exercise your job can do, in order.</summary>
+    private void AddExercises()
+    {
+        var all = catalog.Duties.Where(d => d.Exercise != 0 && catalog.FitOf(d).Ok).OrderBy(d => d.Exercise).ToList();
+        Set(() => cfg.Playlist.AddRange(all.Select(d => new PlaylistEntry { Duty = d.Id, Entry = EntryMode.Novice })));
+        Toasts.Show(all.Count == 0 ? "Your job can't do any exercises right now" : $"Added {all.Count} exercises");
     }
 
     private void TrustOptions()
@@ -365,6 +382,10 @@ public sealed class MainWindow : AppWindow
             }
             if (change != null) Set(change);
             if (Widgets.Button("Add duties", icon: FontAwesomeIcon.Plus)) page = Page.Duties;
+            ImGui.SameLine();
+            if (Widgets.Button("Add Hall of the Novice", ButtonKind.Ghost, icon: FontAwesomeIcon.GraduationCap)) AddExercises();
+            Widgets.Tip("Adds every exercise for your current job.");
+            if (cfg.Playlist.Exists(e => e.Entry == EntryMode.Variant && catalog.Find(e.Duty)?.Territory == PathRules.MerchantsTale)) VariantOptions();
             bool repeat = cfg.RepeatPlaylist;
             if (Widgets.ToggleRow("Start over at the end, until a goal is met or I stop it", ref repeat)) Set(() => cfg.RepeatPlaylist = repeat);
             if (cfg.Playlist.Exists(e => e.Entry == EntryMode.Trust)) TrustOptions();
@@ -444,14 +465,18 @@ public sealed class MainWindow : AppWindow
         Widgets.Search("##dutysearch", ref dutySearch, "Search by name or level", Theme.Px(280));
         ImGui.SameLine();
         Widgets.ToggleRow("Only ones I can run now", ref onlyMine);
+        DutyFilters(width);
         if (session.Running) Widgets.Colored("Stop the current run to change duty.", Theme.Amber);
 
         if (cfg.Mode == PlayMode.Playlist) Widgets.Colored("Click a duty to add it to the playlist.", Theme.Teal);
-        var list = catalog.Duties.Where(d => (!onlyMine || catalog.FitOf(d).Ok) &&
-            (dutySearch.Length == 0 || d.Name.Contains(dutySearch, StringComparison.OrdinalIgnoreCase) || d.Level.ToString() == dutySearch.Trim())).ToList();
+        var list = catalog.Duties.Where(d => Matches(d) && (kinds.Count == 0 || kinds.Contains(d.Kind))).ToList();
         if (list.Count == 0)
         {
-            if (!onlyMine) Widgets.Empty(width, FontAwesomeIcon.Search, "No duties found", "Try a shorter name, or a level.");
+            if (Filtered)
+            {
+                if (Widgets.Empty(width, FontAwesomeIcon.Filter, "No duties match these filters", onlyMine ? "Clear them, or turn off \"Only ones I can run now\"." : "Try fewer filters at once.", "Clear filters")) ClearFilters();
+            }
+            else if (!onlyMine) Widgets.Empty(width, FontAwesomeIcon.Search, "No duties found", "Try a shorter name, or a level.");
             else if (Widgets.Empty(width, FontAwesomeIcon.Search, "No duties found", "There may be some you can't run yet. Show them all to see what each one needs.", "Show every duty")) onlyMine = false;
         }
         foreach (var group in list.GroupBy(d => d.Expansion).OrderByDescending(g => g.Key))
@@ -460,6 +485,58 @@ public sealed class MainWindow : AppWindow
             foreach (var d in group.OrderByDescending(d => d.Level).ThenByDescending(d => d.ItemLevel)) DutyRow(d, width);
         }
     }
+
+    // ---- filters. Several types can be on at once; none means all of them.
+    private readonly HashSet<DutyKind> kinds = [];
+    private Difficulty? difficulty;
+    private EntryMode? way;
+    private int expansion = -1;
+
+    private bool Filtered => kinds.Count > 0 || difficulty != null || way != null || expansion >= 0;
+
+    private void ClearFilters()
+    {
+        kinds.Clear();
+        (difficulty, way, expansion) = (null, null, -1);
+    }
+
+    /// <summary>Everything but the type, so the type buttons can show how many each would give.</summary>
+    private bool Matches(DutyInfo d) =>
+        (!onlyMine || (way is { } w ? catalog.CanEnter(d, w) : catalog.FitOf(d).Ok)) &&
+        (difficulty == null || d.Difficulty == difficulty) && (way == null || d.Ways.Contains(way.Value)) && (expansion < 0 || d.Expansion == expansion) &&
+        (dutySearch.Length == 0 || d.Name.Contains(dutySearch, StringComparison.OrdinalIgnoreCase) || d.Level.ToString() == dutySearch.Trim());
+
+    private void DutyFilters(float width)
+    {
+        // Only choices that some duty has.
+        var counts = catalog.Duties.Where(Matches).GroupBy(d => d.Kind).ToDictionary(g => g.Key, g => g.Count());
+        float right = ImGui.GetCursorScreenPos().X + width, gap = Theme.Px(6), end = 0;
+        foreach (var k in catalog.Duties.Select(d => d.Kind).Distinct().Order())
+        {
+            var label = $"{Catalog.Label(k)} {counts.GetValueOrDefault(k)}";
+            float w = ImGui.CalcTextSize(label).X + Theme.Px(26);
+            if (end > 0 && end + gap + w <= right) ImGui.SameLine(0, gap);
+            if (Widgets.Button($"{label}###kind{k}", kinds.Contains(k) ? ButtonKind.Good : ButtonKind.Secondary, w) && !kinds.Remove(k)) kinds.Add(k);
+            end = ImGui.GetItemRectMax().X;
+        }
+
+        var levels = catalog.Duties.Select(d => d.Difficulty).Distinct().Order().ToList();
+        int at = difficulty is { } now ? levels.IndexOf(now) + 1 : 0;
+        if (Widgets.Select("##difficulty", ref at, ["Any difficulty", .. levels.Select(l => l.ToString())], Theme.Px(150))) difficulty = at <= 0 ? null : levels[at - 1];
+        ImGui.SameLine(0, gap);
+        var ways = catalog.Duties.SelectMany(d => d.Ways).Distinct().Order().ToList();
+        at = way is { } chosen ? ways.IndexOf(chosen) + 1 : 0;
+        if (Widgets.Select("##way", ref at, ["Any way in", .. ways.Select(Catalog.Label)], Theme.Px(170))) way = at <= 0 ? null : ways[at - 1];
+        Widgets.Tip("Duties you pick from the list are then set to this way in.");
+        ImGui.SameLine(0, gap);
+        at = expansion + 1;
+        if (Widgets.Select("##expansion", ref at, ["Any expansion", .. Expansions], Theme.Px(170))) expansion = at - 1;
+        if (!Filtered) return;
+        ImGui.SameLine(0, gap);
+        if (Widgets.Button("Clear filters", ButtonKind.Ghost, icon: FontAwesomeIcon.Times)) ClearFilters();
+    }
+
+    private EntryMode WayInto(DutyInfo d) => way is { } w && d.Ways.Contains(w) ? w : catalog.WayFor(d);
 
     private void DutyRow(DutyInfo d, float width)
     {
@@ -472,7 +549,7 @@ public sealed class MainWindow : AppWindow
         {
             if (cfg.Mode == PlayMode.Playlist)
             {
-                Set(() => cfg.Playlist.Add(new PlaylistEntry { Duty = d.Id, Entry = catalog.WayFor(d) }));
+                Set(() => cfg.Playlist.Add(new PlaylistEntry { Duty = d.Id, Entry = WayInto(d) }));
                 Toasts.Show($"Added {d.Name} to the playlist", button: "Open", click: () => page = Page.Run);
                 return;
             }
@@ -480,7 +557,7 @@ public sealed class MainWindow : AppWindow
             Set(() =>
             {
                 cfg.SelectedDuty = d.Id;
-                cfg.Entry = catalog.WayFor(d);
+                cfg.Entry = WayInto(d);
             });
             page = Page.Run;
         }
@@ -494,8 +571,8 @@ public sealed class MainWindow : AppWindow
         float y = p.Y + (size.Y - ImGui.GetTextLineHeight()) / 2;
         dl.AddText(new Vector2(p.X + 12, y), Theme.U32(Theme.TextFaint), d.Level.ToString());
         dl.AddText(new Vector2(p.X + 50, y), Theme.U32(fit.Ok ? Theme.Text : Theme.TextFaint), d.Name);
-        bool support = fit.Mode == EntryMode.DutySupport;
-        var tag = fit.Mode is { } way ? Catalog.Label(way) : fit.Short;
+        bool support = fit.Ok && WayInto(d) == EntryMode.DutySupport;
+        var tag = fit.Ok ? Catalog.Label(WayInto(d)) : fit.Short;
         dl.AddText(new Vector2(p.X + width - 12 - ImGui.CalcTextSize(tag).X, y), Theme.U32(!fit.Ok ? Theme.Amber : support ? Theme.Teal : Theme.TextMuted), tag);
     }
 
@@ -611,6 +688,9 @@ public sealed class MainWindow : AppWindow
             form.Toggle("At an average item level", cfg.StopAtItemLevel, v => cfg.StopAtItemLevel = v);
             if (cfg.StopAtItemLevel) form.Number("Item level", cfg.StopItemLevel, v => cfg.StopItemLevel = v, 1, 999, step: 5, sub: true);
             form.Toggle("When rested EXP runs out", cfg.StopWithoutRested, v => cfg.StopWithoutRested = v);
+            form.Toggle("When I have every card, minion and other unlock from the duty", cfg.StopWhenLearned, v => cfg.StopWhenLearned = v, "Only when running one duty, and only for drops in its loot table. Ones in your bags count.");
+            form.Toggle("When everything from the duty is stored", cfg.StopWhenStored, v => cfg.StopWhenStored = v, "Only when running one duty. The GlamourLog plugin says what's in your glamour dresser and armoire.");
+            form.Custom("blue mage spells learned", SpellList);
             form.Number("When fewer bag slots than this are free", cfg.MinFreeSlots, v => cfg.MinFreeSlots = v, 1, 100);
         }, "Checked between runs, never in the middle of one.", open: false);
         form.Section("When it's done", FontAwesomeIcon.DoorOpen, () =>
@@ -666,9 +746,22 @@ public sealed class MainWindow : AppWindow
             var meals = Meals();
             form.Select("Food", Math.Max(0, meals.FindIndex(m => m.Id == cfg.Food)), v => cfg.Food = meals[v].Id, meals.Select(m => m.Name).ToList(), "Lists the meals in your bags.");
             if (cfg.Food != 0) form.Number("Eat when fewer minutes than this are left", cfg.FoodMinutes, v => cfg.FoodMinutes = v, 1, 60, sub: true);
+            form.Custom("potions medicine squadron manuals spiritbond", BoostList);
+        });
+        form.Section("Retainers", FontAwesomeIcon.Bell, () =>
+        {
+            form.Toggle("Send my retainers out again when they're back", cfg.Retainers, v => cfg.Retainers = v,
+                        "Goes to an inn's summoning bell with Lifestream and switches AutoRetainer on until it's done, then off again. Choose which retainers take part in AutoRetainer.");
+            form.Toggle("Look after my other characters too", cfg.MultiMode, v => cfg.MultiMode = v,
+                        "Every so often, AutoRetainer logs in to your other characters with its multi mode. Lifestream then brings you back to this one, and the runs go on.");
+            if (!cfg.MultiMode) return;
+            form.Number("Minutes in between", cfg.MultiModeMinutes, v => cfg.MultiModeMinutes = v, 10, 1440, "Counted from Start, and again from each time you're back.", step: 10, sub: true);
+            form.Choice("What to do there", (int)cfg.MultiModeWork, v => cfg.MultiModeWork = (MultiModeWork)v, ["Retainers", "Submersibles", "Both"], sub: true);
         });
         form.Section("Waiting and commands", FontAwesomeIcon.Terminal, () =>
         {
+            form.Select("Where to wait between runs", (int)cfg.WaitAt, v => cfg.WaitAt = (WaitPlace)v, ["Wherever I am", "Inn room", "My house", "Shared house", "Free company house", "Apartment", "Squadron barracks"],
+                        "Goes there with Lifestream before a run and when the runs end.");
             form.Number("Seconds to wait between runs", cfg.WaitBetween, v => cfg.WaitBetween = v, 0, 3600, step: 5);
             form.Text("Commands when starting", cfg.CommandsAtStart, v => cfg.CommandsAtStart = v, "Separate several with semicolons.", "/command; /another");
             form.Text("Commands between runs", cfg.CommandsBetween, v => cfg.CommandsBetween = v);
@@ -680,6 +773,14 @@ public sealed class MainWindow : AppWindow
             form.Choice("Learn cards, minions, music and so on", (int)cfg.Learn, v => cfg.Learn = (LearnMode)v, ["Off", "Untradable", "All"],
                         cfg.Learn == LearnMode.All ? "Also uses ones you could sell. Only those you don't have yet." : "Only those you don't have yet. Untradable leaves the ones you could sell.");
             form.Note("Only uses what you picked up since Start, and nothing you keep.");
+        });
+        form.Section("Storing and selling", FontAwesomeIcon.Archive, () =>
+        {
+            form.Toggle("Put gear in the armoire", cfg.StoreArmoire, v => cfg.StoreArmoire = v, "Goes to an inn with Lifestream when there's something the armoire takes and doesn't have yet. Leaves goal items and gear you use.");
+            form.Toggle("Put gear in the glamour dresser", cfg.StoreDresser, v => cfg.StoreDresser = v, "Goes to an inn with Lifestream and lets the GlamourLog plugin store what it wants.");
+            if (cfg.StoreDresser) form.Note("GlamourLog chooses the gear, so your keep list and goals don't count there. Check its own settings first.", Theme.Amber);
+            form.Toggle("Sell Triple Triad cards", cfg.SellCards, v => cfg.SellCards = v, "At the Gold Saucer, for MGP. Only cards you've learned, and never ones you keep.");
+            if (cfg.SellCards) form.Number("Go when this many can be sold", cfg.SellCardsFrom, v => cfg.SellCardsFrom = v, 1, 200, sub: true);
         });
         form.Section("Desynthesis", FontAwesomeIcon.Recycle, () =>
         {
@@ -694,6 +795,7 @@ public sealed class MainWindow : AppWindow
         {
             form.Toggle("Turn gear in to my Grand Company", cfg.TurnIn, v => cfg.TurnIn = v, "Gives the gear away for good. Goes there with Lifestream when your bags fill up, and stops before seals would be wasted.");
             if (cfg.TurnIn) form.Number("Go when this many bag slots are left", cfg.TurnInBelowSlots, v => cfg.TurnInBelowSlots = v, 6, 140, sub: true);
+            form.Toggle("Travel with aetheryte tickets", cfg.UseTickets, v => cfg.UseTickets = v, "Uses your Grand Company's tickets to get there while you have any, also for the mender.");
             if (cfg.Desynth && cfg.TurnIn)
                 form.Note(cfg.DesynthOnlyForExp
                     ? "With both on, items that give experience are desynthesized first, and the rest is turned in."
@@ -709,11 +811,68 @@ public sealed class MainWindow : AppWindow
             form.Toggle("Only what I got since Start", cfg.OnlyThisDutysLoot, v => cfg.OnlyThisDutysLoot = v,
                         "Anything you already had is left alone, and so is gear that isn't on the loot table of a duty you ran. A stack stays if some of it was there before.");
             if (!cfg.OnlyThisDutysLoot) form.Note("Off: any gear in your bags can go, and everything on your discard list, including what you had before, unless it's protected below.", Theme.Amber);
+            form.Toggle("Also clear drops from the armoury chest", cfg.ArmouryToo, v => cfg.ArmouryToo = v,
+                        "For when the game puts new gear there. Only pieces from a duty you ran that you had no copy of at Start, for desynthesis and turn-ins.");
+            form.Toggle("Keep high-quality gear", cfg.KeepHighQuality, v => cfg.KeepHighQuality = v, "If you have a high-quality copy, the normal ones stay too.");
+            form.Toggle("Keep upgrades for any of my gear sets", cfg.KeepUpgrades, v => cfg.KeepUpgrades = v, "Asks the Gearsetter plugin, so gear for your other jobs isn't lost.");
             form.Button("Never touched", "See kept items", () => page = Page.Goals,
-                        "Items you keep or have a goal for, anything in a gear set, anything you have a copy of equipped or in your armoury chest, gear with materia, glamour or dye, and items protected in AutoRetainer.");
+                        "Items you keep or have a goal for, anything in a gear set, anything you have a copy of equipped" + (cfg.ArmouryToo ? "" : " or in your armoury chest") + ", gear with materia, glamour or dye, and items protected in AutoRetainer.");
         });
         if (form.End()) Set(() => { });
         Widgets.Faint("This covers AetherDuty only. AutoDuty and AutoRetainer don't know about your keep list.");
+    }
+
+    private string spellSearch = "";
+
+    /// <summary>The Blue Mage spells to stop for. Returns true when they changed.</summary>
+    private bool SpellList()
+    {
+        bool changed = false;
+        Widgets.Colored("When I've learned these Blue Mage spells", Theme.Text);
+        Widgets.Search("##spells", ref spellSearch, "Find a spell by name or number", Theme.Px(300));
+        var q = spellSearch.Trim();
+        if (q.Length > 0)
+        {
+            var hits = BlueMage.Spells.Where(s => !cfg.StopSpells.Contains(s.Id) && (s.Number.ToString() == q || s.Name.Contains(q, StringComparison.OrdinalIgnoreCase))).Take(8).ToList();
+            foreach (var s in hits)
+                if (Widgets.Button($"{s.Number}. {s.Name}{(BlueMage.Learned(s.Id) ? ", learned" : "")}##spell{s.Id}", ButtonKind.Ghost, small: true, icon: FontAwesomeIcon.Plus)) { cfg.StopSpells.Add(s.Id); changed = true; }
+            if (hits.Count == 0) Widgets.Faint("No other spell matches.");
+        }
+        foreach (var s in BlueMage.Spells.Where(s => cfg.StopSpells.Contains(s.Id)).ToList())
+        {
+            if (Widgets.IconButton($"##nospell{s.Id}", FontAwesomeIcon.Times, "Take it off the list")) { cfg.StopSpells.Remove(s.Id); changed = true; }
+            ImGui.SameLine();
+            Widgets.Colored($"{s.Number}. {s.Name}", Theme.Text);
+            if (!BlueMage.Learned(s.Id)) continue;
+            ImGui.SameLine();
+            Widgets.Colored("Learned", Theme.Good);
+        }
+        return changed;
+    }
+
+    private List<(uint Id, string Name, int Count)> boosts = [];
+    private long nextBoosts;
+
+    /// <summary>Potions and manuals to keep up. Returns true when they changed.</summary>
+    private bool BoostList()
+    {
+        if (Environment.TickCount64 > nextBoosts)
+        {
+            nextBoosts = Environment.TickCount64 + 3000;
+            boosts = Cleanup.Upkeep.Boosts();
+            foreach (var id in cfg.Boosts.Where(b => !boosts.Exists(x => x.Id == b))) boosts.Add((id, Cleanup.Upkeep.MealName(id), 0));
+        }
+        Widgets.Colored("Potions and squadron manuals to keep up", Theme.Text);
+        if (boosts.Count == 0) Widgets.Faint("You have none in your bags. Medicine that lasts an hour or more shows up here, such as spiritbond potions.");
+        bool changed = false;
+        foreach (var b in boosts)
+        {
+            bool on = cfg.Boosts.Contains(b.Id);
+            if (!Widgets.ToggleRow($"{b.Name}, {(b.Count > 0 ? $"{b.Count} left" : "none left")}##boost{b.Id}", ref on)) continue;
+            if (on) cfg.Boosts.Add(b.Id); else cfg.Boosts.Remove(b.Id);
+            changed = true;
+        }
+        return changed;
     }
 
     private string discardSearch = "", searched = "";
@@ -845,16 +1004,28 @@ public sealed class MainWindow : AppWindow
 
     // ================================================================== settings
 
+    private int updateCount;
+    private long nextUpdateCount;
+
     private void DrawSettings(float width)
     {
+        if (Environment.TickCount64 > nextUpdateCount) (updateCount, nextUpdateCount) = (RouteUpdates.Count, Environment.TickCount64 + 1000);
         Widgets.PageTitle("Settings");
         form.Begin(width, null);
         form.Section("Combat", FontAwesomeIcon.FistRaised, () =>
         {
-            form.Choice("Who attacks", cfg.UseWrath ? 1 : 0, v => cfg.UseWrath = v == 1, ["BossMod", "Wrath Combo"],
-                        "BossMod always moves your character and dodges, using AetherDuty's own presets.", i => !session.Running && (i == 0 || Ipc.WrathInstalled));
+            form.Choice("Who attacks", cfg.UseWrath ? 1 : cfg.UseRotationSolver ? 2 : 0, v => (cfg.UseWrath, cfg.UseRotationSolver) = (v == 1, v == 2), ["BossMod", "Wrath Combo", "Rotation Solver"],
+                        "BossMod always moves your character and dodges, using AetherDuty's own presets.", i => !session.Running && (i == 0 || (i == 1 ? Ipc.WrathInstalled : Ipc.RotationSolverInstalled)));
+            if (cfg.OthersAttack)
+            {
+                string[] orders = ["Highest max HP", "Lowest max HP", "Most HP left", "Least HP left", "Nearest"];
+                form.Select("Attack first, as a tank", (int)cfg.TankTargets, v => cfg.TankTargets = (TargetOrder)v, orders, sub: true);
+                form.Select("Attack first, on other jobs", (int)cfg.OtherTargets, v => cfg.OtherTargets = (TargetOrder)v, orders, sub: true);
+                form.Choice("Where melee stand", (int)cfg.MeleeSide, v => cfg.MeleeSide = (MeleeSide)v, ["Anywhere", "Flank", "Rear"], "Damage dealers only. BossMod goes there when it's safe.", sub: true);
+            }
             form.Slider("Distance to target: tanks and melee", cfg.MeleeRange, v => cfg.MeleeRange = v, 1f, 10f, format: "%.1f yalms");
             form.Slider("Distance to target: healers, ranged and casters", cfg.RangedRange, v => cfg.RangedRange = v, 1f, 25f, format: "%.1f yalms");
+            form.Toggle("Wait for my party before a boss", cfg.WaitForParty, v => cfg.WaitForParty = v, "Up to a minute, until the other players are alive and close by.");
         }, "Changes apply from the next Start.");
         form.Section("Loot", FontAwesomeIcon.Gem, () =>
         {
@@ -869,16 +1040,23 @@ public sealed class MainWindow : AppWindow
             form.Text("Folder", cfg.PathsFolder, v => cfg.PathsFolder = v.Trim(), System.IO.Directory.Exists(PathFile.DefaultFolder) ? "Leave it empty to use the routes that come with AetherDuty." : "Where your route files are, in AutoDuty's format. Press Reload after changing it.", PathFile.DefaultFolder);
             form.Toggle("Draw the route during runs", cfg.DrawRunRoute, v => cfg.DrawRunRoute = v, "Shows its steps in the world. The route builder has its own switch.");
             if (!catalog.FolderFound) form.Note("That folder doesn't exist.", Theme.Red);
+            form.Button("Newer routes from AetherDuty's GitHub page", updates.Busy ? "Checking" : "Check now", () => updates.Check((text, ok) => Toasts.Show(text, ok ? Theme.Good : Theme.Amber)),
+                        cfg.PathsFolder.Length > 0 ? "Only for the routes that come with AetherDuty, so not while you use your own folder." : "Downloads the ones that changed since your version. Your own routes aren't touched.", !updates.Busy && cfg.PathsFolder.Length == 0);
+            if (updateCount > 0) form.Button($"{updateCount} downloaded", "Remove", updates.Remove, "Goes back to the routes that came with this version.", !updates.Busy && !session.Running);
             form.Button("Load the routes again", "Reload", () => { catalog.Load(); nextCheck = 0; Toasts.Show("Routes loaded"); }, "After changing the folder or the files in it.", !session.Running);
         });
         form.Section("Other plugins", FontAwesomeIcon.Plug, () =>
         {
-            form.Custom("plugins vnavmesh BossMod Wrath Combo Lifestream", () =>
+            form.Custom("plugins vnavmesh BossMod Wrath Combo Rotation Solver Lifestream AutoRetainer Gearsetter GlamourLog", () =>
             {
                 Dependency("vnavmesh", Ipc.NavInstalled, "walks");
                 Dependency("BossMod", Ipc.BossModInstalled, "moves, dodges and attacks");
                 Dependency("Wrath Combo", Ipc.WrathInstalled, "attacks instead of BossMod", optional: true);
-                Dependency("Lifestream", Ipc.LifestreamInstalled, "travels to your Grand Company, its mender and your squadron", optional: true);
+                Dependency("Rotation Solver", Ipc.RotationSolverInstalled, "attacks instead of BossMod", optional: true);
+                Dependency("Lifestream", Ipc.LifestreamInstalled, "travels outside duties and between characters", optional: true);
+                Dependency("AutoRetainer", Ipc.AutoRetainerInstalled, "looks after retainers and other characters", optional: true);
+                Dependency("Gearsetter", Ipc.GearsetterInstalled, "knows which gear is an upgrade", optional: true);
+                Dependency("GlamourLog", Ipc.GlamourLogInstalled, "fills the glamour dresser", optional: true);
                 return false;
             });
         });

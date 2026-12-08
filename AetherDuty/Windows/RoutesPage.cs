@@ -371,12 +371,10 @@ public sealed class RoutesPage(Configuration cfg, Catalog catalog, Session sessi
         bool w2w = s.Tags.Contains("W2W"), coffers = s.Tags.Contains("Treasure");
         if (Widgets.ToggleRow("Only in wall-to-wall runs", ref w2w)) Set(s with { Tags = Tagged(s.Tags, "W2W", w2w) });
         if (Widgets.ToggleRow("Only when opening coffers, for a detour", ref coffers)) Set(s with { Tags = Tagged(s.Tags, "Treasure", coffers) });
-        int conditions = s.Conditions.Count + s.While.Count + s.Until.Count;
-        if (conditions > 0)
-        {
-            Label($"It also has {conditions} condition{(conditions == 1 ? "" : "s")} from the original route.");
-            if (Widgets.ConfirmButton("Remove them", small: true)) Set(s with { Conditions = [], While = [], Until = [] });
-        }
+        ConditionList("Only when", s.Conditions, l => Set(s with { Conditions = l }));
+        ConditionList("Again while", s.While, l => Set(s with { While = l }));
+        ConditionList("Again until", s.Until, l => Set(s with { Until = l }));
+        AddCondition(inside, c => Set(s with { Conditions = [.. s.Conditions, c] }));
         var note = s.Note;
         Label("Note");
         if (Widgets.TextBox("##note", ref note, "For yourself", Theme.Px(320))) Set(s with { Note = note });
@@ -397,6 +395,49 @@ public sealed class RoutesPage(Configuration cfg, Catalog catalog, Session sessi
         Widgets.Space(6);
         ImGui.Unindent(Theme.Px(44));
         act?.Invoke();
+    }
+
+    /// <summary>All of them have to be true.</summary>
+    private static void ConditionList(string label, List<System.Text.Json.JsonElement> list, Action<List<System.Text.Json.JsonElement>> set)
+    {
+        for (int n = 0; n < list.Count; n++)
+        {
+            using var _ = ImRaii.PushId($"{label}{n}");
+            int at = n;
+            if (Widgets.IconButton("##remove", FontAwesomeIcon.Times, "Remove this condition")) { set(list.Where((_, i) => i != at).ToList()); return; }
+            ImGui.SameLine();
+            Label(n == 0 ? label : "and");
+            Widgets.Colored(Conditions.Describe(list[n]), Theme.Text);
+            if (Conditions.Distance(list[n]) is not { } d) continue;
+            ImGui.SameLine();
+            float yalms = d.Yalms;
+            if (Widgets.Number("##yalms", ref yalms, 1, 200, 1)) { set(list.Select((c, i) => i == at ? Conditions.Near(d.Place, yalms, d.Near) : c).ToList()); return; }
+        }
+    }
+
+    private static void AddCondition(bool inside, Action<System.Text.Json.JsonElement> add)
+    {
+        ImGui.SetNextItemWidth(Theme.Px(220));
+        Widgets.PushMenu();
+        if (Widgets.BeginSelect("##condition", "Add a condition"))
+        {
+            foreach (var (role, label) in Conditions.Roles) if (ImGui.Selectable(label)) add(Conditions.Role(role));
+            var target = Usable();
+            using (ImRaii.Disabled(target == null))
+            {
+                var name = target?.Name.TextValue ?? "My target";
+                if (ImGui.Selectable($"{name} can be used##can") && target != null) add(Conditions.Usable(target.BaseId, true));
+                if (ImGui.Selectable($"{name} can't be used##cannot") && target != null) add(Conditions.Usable(target.BaseId, false));
+            }
+            using (ImRaii.Disabled(!inside))
+            {
+                if (ImGui.Selectable("You're near where you stand now")) add(Conditions.Near(GameUi.Position, 15, true));
+                if (ImGui.Selectable("You're far from where you stand now")) add(Conditions.Near(GameUi.Position, 15, false));
+            }
+            ImGui.EndCombo();
+        }
+        Widgets.PopMenu();
+        Widgets.Tip("The step is left out unless all its conditions are true. Target a door or switch first to use it here.");
     }
 
     private static HashSet<string> Tagged(HashSet<string> tags, string tag, bool on)

@@ -37,6 +37,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
     public async Task Run(bool inside, CancellationToken ct, int from = -1, int last = int.MaxValue)
     {
         Pause.StartsStepOver = true;
+        PathRules.VariantPath = PathRules.VariantPaths.Any(v => v.Path == cfg.VariantPath) ? cfg.VariantPath : 1;
         Services.Framework.Update += Steer;
         try
         {
@@ -47,6 +48,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         finally
         {
             Services.Framework.Update -= Steer;
+            BossModules.Restore(cfg);
             Pause.StartsStepOver = false;
         }
     }
@@ -58,6 +60,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         logged = -1;
         repeatingSince = -1;
         stopForCombat = attacking = bossMod = true;
+        BossModules.Restore(cfg);
         foreach (var s in path.Steps.Take(at).Where(s => !Skip(s)))
             switch (s.Name)
             {
@@ -65,8 +68,9 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
                 case "StopForCombat": stopForCombat = StopsForCombat(s); break;
                 case "Rotation": attacking = On(s); break;
                 case "BossMod": bossMod = On(s); break;
+                case "DisableBMModule": BossModules.Switch(cfg, s.Arg(0), Off(s)); break;
             }
-        if (cfg.UseWrath) Ipc.Wrath(attacking);
+        Ipc.Attacks(cfg, attacking);
         RunLog.Add($"Carrying on from step {Index + 1} at {GameUi.Position}", LogKind.Detail);
     }
 
@@ -80,8 +84,8 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
 
     private async Task Walkthrough(int last, CancellationToken ct)
     {
-        if (cfg.UseWrath) Ipc.Wrath(true);
-        while (!completed() && Index <= last)
+        Ipc.Attacks(cfg, true);
+        while (!completed() && !over && Index <= last)
         {
             ct.ThrowIfCancellationRequested();
             try { await Step(ct); }
@@ -90,8 +94,18 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         Ipc.StopMoving();
     }
 
+    // Hall of the Novice exercises can end without the game announcing it.
+    private bool over;
+
     private async Task Step(CancellationToken ct)
     {
+        if (mode == EntryMode.Novice && Index >= path.Steps.Count)
+        {
+            status("Exercise finished");
+            await Wait.For(() => completed() || !GameUi.InDuty && !GameUi.Loading, 15_000, ct);
+            over = true;
+            return;
+        }
         if (!GameUi.InDuty && !GameUi.Loading) throw new RunStopped("Left the duty before it was finished");
         if (GameUi.Dead) { await Recover(ct); return; }
         if (Index < 0) Index = 0;
@@ -111,6 +125,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         furthest = Math.Max(furthest, Index);
 
         int at = Index;
+        if (step.Name == "Boss" && !beaten.Contains(Index)) await Gather(ct);
         if (step.HasPosition && !await MoveTo(step, ct)) return;     // died or finished on the way
         if (!beaten.Contains(Index) && !await Do(step, ct)) return;
         if (PathRules.Again(step) && !completed())
@@ -128,7 +143,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
 
     private bool Skip(PathStep s)
     {
-        if (PathRules.IsMarker(s)) return true;
+        if (PathRules.IsMarker(s) || PathRules.OnOtherPath(s)) return true;
         bool unsynced = mode == EntryMode.Unsynced;
         if (s.Tags.Contains("Unsynced") && !unsynced) return true;
         if (s.Tags.Contains("Synced") && unsynced) return true;
@@ -150,9 +165,15 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
     {
         if (Pause.On || Environment.TickCount64 < nextSteer || GameUi.Dead || GameUi.Loading) return;
         nextSteer = Environment.TickCount64 + 200;
-        bool attack = attacking && !cfg.UseWrath;
+        bool attack = attacking && !cfg.OthersAttack;
         string? want;
-        if (GameUi.InCombat && safeSpots.Now() is { } spot)
+        if (InArmor)
+        {
+            // Your job's actions don't work in there, and BossMod doesn't know the armor's.
+            want = null;
+            FireCannon();
+        }
+        else if (GameUi.InCombat && safeSpots.Now() is { } spot)
         {
             // Get there first, without starting casts on the way; then keep attacking from there.
             holding = true;
@@ -179,7 +200,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
     private void Combat()
     {
         stopForCombat = attacking = bossMod = true;
-        if (cfg.UseWrath) Ipc.Wrath(true);
+        Ipc.Attacks(cfg, true);
     }
 
     // ---------------- moving ----------------
@@ -269,7 +290,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
                 break;
             case "waitfor": await WaitFor(s.Arg(0).Split(';'), ct); break;
             case "stopforcombat": stopForCombat = StopsForCombat(s); break;
-            case "rotation": attacking = On(s); if (cfg.UseWrath) Ipc.Wrath(attacking); break;
+            case "rotation": attacking = On(s); Ipc.Attacks(cfg, attacking); break;
             case "bossmod": bossMod = On(s); break;
             case "modifyindex":
                 Index = PathRules.Jump(Index, s.Arg(0));
@@ -281,7 +302,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
                 break;
             case "boss": return await Boss(s, ct);
             case "treasurecoffer": if (NearbyCoffer(8) is { } c) await Open(c, ct); break;
-            case "interactable": return await Interact(PathRules.LeadingId(s.Arg(0)), ct);
+            case "interactable": return await Interact(await Nearest(s, ct), ct);
             case "killinrange": await KillInRange(s.Position, int.TryParse(s.Arg(0), out var r) ? r : 15, ct); break;
             case "target": if (GameUi.Find(PathRules.LeadingId(s.Arg(0))) is { IsTargetable: true } t) Services.Targets.Target = t; break;
             case "forceattack":
@@ -300,7 +321,16 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
                 await Wait.Ms(500, ct);
                 GameUi.CompleteJournal();
                 break;
-            case "dutyspecificcode": return await Coral(s.Arg(0), ct);
+            case "bluload": break;                                        // your spell loadout isn't ours to change
+            case "action": await UseAction(s, ct); break;
+            case "variantvote": await Vote(int.TryParse(s.Arg(0), out var vote) ? vote : 0, ct); break;
+            case "disablebmmodule": BossModules.Switch(cfg, s.Arg(0), Off(s)); break;
+            case "dutyspecificcode" when path.Territory == PathRules.Praetorium: return s.Arg(0) != "1" || await Board(ct);
+            case "dutyspecificcode" when path.Territory == PathRules.MerchantsTale:
+                hold("this fight has rules AetherDuty doesn't know; do it yourself");
+                await Wait.Ticks(1, ct);
+                break;
+            case "dutyspecificcode": return Services.ClientState.TerritoryType == PathRules.Xelphatol ? await Tailwind(s.Arg(0) == "1" ? 2007400u : 2007401u, ct) : await Coral(s.Arg(0), ct);
             case "selectstring": await Wait.For(() => GameUi.SelectString(int.TryParse(s.Arg(0), out var i) ? i : 0), 5000, ct); break;
             case "selectyesno": await Wait.For(() => GameUi.YesNo(!s.Arg(0).Equals("no", StringComparison.OrdinalIgnoreCase)), 5000, ct); break;
             case "jump": await Forward(int.TryParse(s.Arg(0), out var run) ? run : 0, jump: true, ct); break;
@@ -328,6 +358,102 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         if (coral == 0) { askedForCoral = true; hold("couldn't tell which coral is the right one; touch it yourself"); await Wait.Ticks(1, ct); }
         return await Interact(coral, ct);
     }
+
+    // ---------------- Xelphatol ----------------
+
+    /// <summary>Rides a tailwind relic to the next platform. The relic stays usable, so saying yes is what ends this.</summary>
+    private async Task<bool> Tailwind(uint relic, CancellationToken ct)
+    {
+        await OutOfCombat(ct);
+        long next = 0;
+        bool ridden = false;
+        await Wait.For(() =>
+        {
+            if (GameUi.Dead || completed()) return true;
+            if (Pause.Now < next || Services.Condition[Dalamud.Game.ClientState.Conditions.ConditionFlag.Casting]) return false;
+            next = Pause.Now + 500;
+            if (GameUi.YesNo(true)) return ridden = true;
+            if (!GameUi.Ready || GameUi.Find(relic) is not { IsTargetable: true } o) return false;
+            if (Vector3.Distance(o.Position, GameUi.Position) > 3.5f) { if (!Ipc.Moving) Ipc.PathTo(o.Position); return false; }
+            Ipc.StopMoving();
+            GameUi.Interact(o);
+            return false;
+        }, 60_000, ct);
+        if (GameUi.Dead) return false;
+        if (!ridden && !completed()) { hold("couldn't use the tailwind relic; ride it yourself"); await Wait.Ticks(1, ct); }
+        await Wait.Ms(2000, ct);
+        return true;
+    }
+
+    // ---------------- The Praetorium ----------------
+
+    private const uint MagitekArmor = 2012819, MagitekCannon = 1128;
+    private bool InArmor => path.Territory == PathRules.Praetorium && Services.Condition[ConditionFlag.Mounted];
+
+    private async Task<bool> Board(CancellationToken ct)
+    {
+        await OutOfCombat(ct);
+        long next = 0;
+        bool inside = await Wait.For(() =>
+        {
+            if (InArmor || GameUi.Dead || completed()) return true;
+            if (Pause.Now < next || !GameUi.Ready || GameUi.Find(MagitekArmor) is not { IsTargetable: true } o) return false;
+            next = Pause.Now + 1000;
+            if (Vector3.Distance(o.Position, GameUi.Position) > 4) { if (!Ipc.Moving) Ipc.PathTo(o.Position); return false; }
+            Ipc.StopMoving();
+            GameUi.Interact(o);
+            return false;
+        }, 60_000, ct);
+        if (GameUi.Dead) return false;
+        if (!inside) { hold("couldn't get into the magitek armor; get in yourself"); await Wait.Ticks(1, ct); }
+        return true;
+    }
+
+    private static unsafe void FireCannon()
+    {
+        if (GameUi.Occupied || Enemies(GameUi.Position, 25).FirstOrDefault() is not { } e) return;
+        Services.Targets.Target = e;
+        var am = FFXIVClientStructs.FFXIV.Client.Game.ActionManager.Instance();
+        var to = e.Position;
+        am->AutoFaceTargetPosition(&to, e.GameObjectId);
+        am->UseActionLocation(FFXIVClientStructs.FFXIV.Client.Game.ActionType.Action, MagitekCannon, Services.ObjectTable.LocalPlayer!.GameObjectId, &to);
+    }
+
+    /// <summary>Uses one action as soon as it's allowed. One that isn't learned or set is passed over.</summary>
+    private async Task UseAction(PathStep s, CancellationToken ct)
+    {
+        var (type, id) = PathRules.ParseAction(s)!.Value;
+        const uint NotAvailable = 573;
+        if (Status(type, id) == NotAvailable) { RunLog.Add($"Step {Index + 1}: that action isn't available, carrying on"); return; }
+        await Wait.For(() => GameUi.Dead || completed() || Status(type, id) == 0 && Use(type, id), 10_000, ct);
+        await Wait.Ms(300, ct);
+
+        static unsafe uint Status(FFXIVClientStructs.FFXIV.Client.Game.ActionType t, uint id) => FFXIVClientStructs.FFXIV.Client.Game.ActionManager.Instance()->GetActionStatus(t, id);
+        static unsafe bool Use(FFXIVClientStructs.FFXIV.Client.Game.ActionType t, uint id) =>
+            FFXIVClientStructs.FFXIV.Client.Game.ActionManager.Instance()->UseAction(t, id, Services.Targets.Target?.GameObjectId ?? 0xE0000000);
+    }
+
+    // ---------------- The Merchant's Tale ----------------
+
+    /// <summary>Votes for a way. With others in the party, the game goes by everyone's votes.</summary>
+    private async Task Vote(int entry, CancellationToken ct)
+    {
+        // Already voted, such as after a pause.
+        if (!await Wait.For(() => GameUi.IsReady("VVDVoteRoute"), 5000, ct)) return;
+        if (!await Wait.For(() => Choose(entry) || GameUi.Dead || completed(), 15_000, ct)) { hold("couldn't vote for the way; vote yourself"); await Wait.Ticks(1, ct); }
+        await Wait.For(() => !GameUi.IsReady("VVDVoteRoute"), 60_000, ct);
+
+        static unsafe bool Choose(int entry)
+        {
+            if (!GameUi.IsReady("VVDVoteRoute")) return false;
+            var m = new ECommons.UIHelpers.AddonMasterImplementations.AddonMaster.VVDVoteRoute(GameUi.Get("VVDVoteRoute"));
+            if (entry >= m.EntryCount) return false;
+            m.Entries[entry].Select();
+            return true;
+        }
+    }
+
+    private static bool Off(PathStep s) => s.Arg(1).Equals("true", StringComparison.OrdinalIgnoreCase);
 
     private static bool On(PathStep s) => s.Arg(0).Equals("on", StringComparison.OrdinalIgnoreCase);
 
@@ -380,6 +506,14 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         return true;
     }
 
+    /// <summary>Waits a while for the players you came with. Anyone who doesn't come doesn't hold up the run for good.</summary>
+    private async Task Gather(CancellationToken ct)
+    {
+        if (!cfg.WaitForParty || Party.Size < 2 || GameUi.InCombat || Party.Together(30)) return;
+        status("Waiting for your party before the boss");
+        if (!await Wait.For(() => Party.Together(30) || GameUi.InCombat || GameUi.Dead || completed(), 60_000, ct)) RunLog.Add("Not everyone came, carrying on");
+    }
+
     private static bool Engage(Vector3 at, float range)
     {
         var e = Enemies(at, range).FirstOrDefault();
@@ -404,6 +538,16 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
             await Wait.Ms(250, ct);
         }
         Ipc.StopMoving();
+    }
+
+    /// <summary>A step can name several objects, such as a lift's two levers. Whichever is usable and closest is meant.</summary>
+    private static async Task<uint> Nearest(PathStep s, CancellationToken ct)
+    {
+        var ids = s.Args.Select(PathRules.LeadingId).Where(i => i != 0).ToList();
+        if (ids.Count < 2) return PathRules.LeadingId(s.Arg(0));
+        uint Usable() => ids.Select(GameUi.Find).Where(o => o is { IsTargetable: true }).MinBy(o => Vector3.Distance(o!.Position, GameUi.Position))?.BaseId ?? 0;
+        await Wait.For(() => Usable() != 0, 5000, ct);
+        return Usable() is var u and not 0 ? u : ids[0];
     }
 
     private async Task<bool> Interact(uint id, CancellationToken ct)

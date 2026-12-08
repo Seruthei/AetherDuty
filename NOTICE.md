@@ -8,6 +8,9 @@ The route files in `AetherDuty/Routes` are from AutoDuty, made by its authors an
 They still belong to their authors and aren't covered by AetherDuty's license.
 Source: https://github.com/erdelf/AutoDuty
 
+The signature used to find the game's function for entering Hall of the Novice in `AetherDuty/Duty/Entrance.cs` was also found
+through AutoDuty.
+
 ## LuminaSupplemental.Excel
 
 Dungeon loot data. Licensed under the GNU General Public License, version 3.

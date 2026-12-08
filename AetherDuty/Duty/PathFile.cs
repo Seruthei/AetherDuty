@@ -65,9 +65,10 @@ public sealed partial class PathFile
         return res;
     }
 
-    private static PathFile? Load(string file, bool own)
+    /// <param name="called">Its real name, when it has another for now.</param>
+    internal static PathFile? Load(string file, bool own, string? called = null)
     {
-        var name = Path.GetFileName(file);
+        var name = called ?? Path.GetFileName(file);
         var m = TerritoryPrefix().Match(name);
         if (!m.Success) return null;
         uint territory = uint.Parse(m.Groups[1].Value);

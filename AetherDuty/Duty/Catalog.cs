@@ -6,6 +6,10 @@ using Lumina.Excel.Sheets;
 
 namespace AetherDuty.Duty;
 
+/// <summary>What the Duties page can filter by.</summary>
+public enum DutyKind { Dungeon, Trial, Raid, AllianceRaid, Variant, Novice, Crucible, Other }
+public enum Difficulty { Normal, Hard, Extreme, Savage, Unreal, Ultimate }
+
 public sealed record DutyInfo(uint Id, string Name, int Level, int ItemLevel, uint Territory, uint Instance, uint Image, int Expansion, bool DutySupport, bool AllowsUnsynced, List<PathFile> Paths)
 {
     public bool Trust { get; init; }
@@ -15,6 +19,10 @@ public sealed record DutyInfo(uint Id, string Name, int Level, int ItemLevel, ui
     public int SquadronItemLevel { get; init; }
     public bool InDutyFinder { get; init; }
     public bool Variant { get; init; }
+    /// <summary>Which Hall of the Novice exercise it is, or 0.</summary>
+    public uint Exercise { get; init; }
+    public DutyKind Kind { get; init; }
+    public Difficulty Difficulty { get; init; }
     /// <summary>How many players it's made for.</summary>
     public int Players { get; init; }
 
@@ -49,11 +57,20 @@ public sealed class Catalog(Configuration cfg)
     public void Load()
     {
         var paths = PathFile.LoadAll(Folder);
+        if (cfg.PathsFolder.Length == 0)
+            foreach (var p in PathFile.LoadAll(RouteUpdates.Folder).SelectMany(p => p.Value))
+            {
+                if (!paths.TryGetValue(p.Territory, out var list)) paths[p.Territory] = list = [];
+                list.RemoveAll(x => x.FileName == p.FileName);
+                list.Add(p);
+            }
         Own = PathFile.LoadAll(OwnFolder, own: true).SelectMany(p => p.Value).ToList();
         foreach (var p in Own)
             if (paths.TryGetValue(p.Territory, out var list)) list.Add(p); else paths[p.Territory] = [p];
         var dawn = Services.Data.GetExcelSheet<DawnContent>().Where(d => d.Content.RowId != 0).DistinctBy(d => d.Content.RowId).ToDictionary(d => d.Content.RowId);
         var squadron = Services.Data.GetExcelSheet<GcArmyCapture>().Where(c => c.Content.RowId != 0).DistinctBy(c => c.Content.RowId).ToDictionary(c => c.Content.RowId);
+        // The difficulty is only in the name, so it's read from the English one whatever language the game is in.
+        var english = Services.Data.GetExcelSheet<ContentFinderCondition>(Dalamud.Game.ClientLanguage.English);
         Duties = Services.Data.GetExcelSheet<ContentFinderCondition>()
             .Where(c => c.RowId != 0 && paths.ContainsKey(c.TerritoryType.RowId) && c.Name.ExtractText().Length > 0)
             .Select(c => new DutyInfo(c.RowId, Title(c.Name.ExtractText()), c.ClassJobLevelRequired, c.ItemLevelRequired, c.TerritoryType.RowId,
@@ -66,6 +83,9 @@ public sealed class Catalog(Configuration cfg)
                 SquadronItemLevel = squadron.TryGetValue(c.RowId, out s) ? s.ItemLevelRequired : 0,
                 InDutyFinder = c.IsInDutyFinder,
                 Variant = c.ContentType.RowId == VariantType,
+                Exercise = c.ContentType.RowId == NoviceType ? c.Content.RowId - 15000 : 0,
+                Kind = KindOf(c),
+                Difficulty = DifficultyOf(c.ContentType.RowId, english.GetRowOrDefault(c.RowId)?.Name.ExtractText() ?? ""),
                 Players = c.ContentMemberType.ValueNullable is { } m ? m.MembersPerParty * System.Math.Max(1, (int)m.PartyCount) : 1,
             })
             .OrderBy(d => d.Level).ThenBy(d => d.ItemLevel).ThenBy(d => d.Name).ToList();
@@ -73,7 +93,53 @@ public sealed class Catalog(Configuration cfg)
         Services.Log.Information($"{paths.Sum(p => p.Value.Count)} routes for {Duties.Count} duties, {Duties.Count(d => d.Runnable)} of them fully supported");
     }
 
-    private const uint VariantType = 30;
+    private const uint VariantType = 30, NoviceType = 20;
+
+    private static DutyKind KindOf(ContentFinderCondition c) => c.ContentType.RowId switch
+    {
+        2 => DutyKind.Dungeon,
+        4 => DutyKind.Trial,
+        5 or 28 or 37 => c.ContentMemberType.ValueNullable?.PartyCount > 1 ? DutyKind.AllianceRaid : DutyKind.Raid,
+        NoviceType => DutyKind.Novice,
+        VariantType => DutyKind.Variant,
+        40 => DutyKind.Crucible,
+        _ => DutyKind.Other,
+    };
+
+    /// <summary>The Minstrel's Ballads are extreme trials without saying so.</summary>
+    public static Difficulty DifficultyOf(uint contentType, string name)
+    {
+        bool Has(string t) => name.Contains(t, System.StringComparison.OrdinalIgnoreCase);
+        return contentType == 28 || Has("(Ultimate)") ? Difficulty.Ultimate : Has("(Unreal)") ? Difficulty.Unreal : Has("(Savage)") ? Difficulty.Savage
+            : Has("(Extreme)") || Has("Minstrel's Ballad") ? Difficulty.Extreme : Has("(Hard)") ? Difficulty.Hard : Difficulty.Normal;
+    }
+
+    public static string Label(DutyKind k) => k switch
+    {
+        DutyKind.Dungeon => "Dungeons", DutyKind.Trial => "Trials", DutyKind.Raid => "Raids", DutyKind.AllianceRaid => "Alliance raids",
+        DutyKind.Variant => "Variant dungeons", DutyKind.Novice => "Hall of the Novice", DutyKind.Crucible => "Crucible", _ => "Other",
+    };
+
+    /// <summary>Whether you could go in this way right now, not just some way.</summary>
+    public bool CanEnter(DutyInfo d, EntryMode way)
+    {
+        if (!d.Ways.Contains(way) || !FitOf(d).Ok) return false;
+        if (FitOf(d).Mode == way) return true;
+        int level = Services.PlayerState.Level;
+        if (way == EntryMode.Unsynced) return level >= d.Level + SoloLevels || Game.Party.Size > 1;
+        if (Services.PlayerState.ClassJob.ValueNullable?.IsLimitedJob == true) return false;
+        int gear = Game.Inventory.EquippedItemLevel();
+        return way == EntryMode.Squadron ? level >= d.SquadronLevel && gear >= d.SquadronItemLevel : gear >= d.ItemLevel;
+    }
+
+    /// <summary>Most exercises are for one role. The first, the last and the ones about markers are for everyone.</summary>
+    public static bool ExerciseFits(DutyInfo d) => d.Exercise switch
+    {
+        >= 2 and <= 7 => PathRules.InRole("Tanks"),
+        >= 8 and <= 12 => PathRules.InRole("DPS"),
+        >= 13 and <= 15 => PathRules.InRole("Healers"),
+        _ => true,
+    };
 
     private static IEnumerable<EntryMode> WaysInto(DutyInfo d)
     {
@@ -83,9 +149,10 @@ public sealed class Catalog(Configuration cfg)
         if (d.AllowsUnsynced) yield return EntryMode.Unsynced;
         if (d.InDutyFinder) yield return EntryMode.DutyFinder;
         if (d.Variant) yield return EntryMode.Variant;
+        if (d.Exercise is >= 1 and <= 19) yield return EntryMode.Novice;
     }
 
-    public static string Label(EntryMode m) => m switch { EntryMode.DutySupport => "Duty Support", EntryMode.DutyFinder => "Duty Finder", _ => m.ToString() };
+    public static string Label(EntryMode m) => m switch { EntryMode.DutySupport => "Duty Support", EntryMode.DutyFinder => "Duty Finder", EntryMode.Novice => "Hall of the Novice", _ => m.ToString() };
 
     /// <summary>The way in to start with when you pick a duty: what works now, or the first one it has.</summary>
     public EntryMode WayFor(DutyInfo d) => FitOf(d).Mode ?? d.Ways.FirstOrDefault();
@@ -208,6 +275,9 @@ public sealed class Catalog(Configuration cfg)
         if (routes.TrueForAll(o => o.File.Missing.Count > 0))
             return No("No route yet", "The routes for your current job need steps AetherDuty can't do yet: " + string.Join(", ", routes.SelectMany(o => o.File.Missing).Distinct()));
 
+        if (d.Exercise != 0)
+            return job.IsLimitedJob ? No("Not on this job", "Limited jobs can't enter it.")
+                : ExerciseFits(d) ? new Fit(EntryMode.Novice, "", "") : No("For another role", "This exercise is for " + (d.Exercise < 8 ? "tanks." : d.Exercise < 13 ? "damage dealers." : "healers."));
         if (d.Ways.Count == 0) return No("Not supported yet", "AetherDuty can't enter this kind of duty yet.");
 
         // Limited jobs can only go in unsynced.
@@ -222,7 +292,8 @@ public sealed class Catalog(Configuration cfg)
             : No("Not on this job", "Limited jobs can't enter it.");
     }
 
-    public static bool Unlocked(DutyInfo d) => d.Instance != 0 && UIState.IsInstanceContentUnlocked(d.Instance);
+    // The exercises have no unlock of their own; the game refuses when the hall isn't open to you yet.
+    public static bool Unlocked(DutyInfo d) => d.Exercise != 0 || d.Instance != 0 && UIState.IsInstanceContentUnlocked(d.Instance);
 
     private static string Title(string s) => char.ToUpperInvariant(s[0]) + s[1..];
 }

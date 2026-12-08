@@ -19,6 +19,8 @@ public sealed class Session : IDisposable
     private readonly Catalog catalog;
     private readonly Protection protection;
     private readonly Roller roller;
+    private readonly LootTables loot;
+    private bool noPlace;
     private CancellationTokenSource? cts;
     private bool dutyComplete;
     private string status = "Ready";
@@ -67,6 +69,7 @@ public sealed class Session : IDisposable
     {
         this.cfg = cfg;
         this.catalog = catalog;
+        this.loot = loot;
         History = history;
         protection = new Protection(cfg, loot);
         Goals = new GoalTracker(cfg);
@@ -79,7 +82,7 @@ public sealed class Session : IDisposable
         Services.DutyState.DutyCompleted -= OnCompleted;
         if (Running) LetGo();
         Stop();
-        Ipc.ReleaseWrath();
+        Ipc.ReleaseAttacks();
     }
 
     private void OnCompleted(Dalamud.Game.DutyState.IDutyStateEventArgs _) => dutyComplete = true;
@@ -109,6 +112,11 @@ public sealed class Session : IDisposable
         if (Reached() is { } done) p.Add(done + ". Change that under Goals & stopping to go on");
         if (cfg.TurnIn && TurnIn.Problem() is { } t) p.Add(t);
         if (Upkeep.Problem(cfg) is { } u) p.Add(u);
+        foreach (var problem in new[] { Retainers.Problem(cfg), OtherCharacters.Problem(cfg), Storage.Problem(cfg), Cards.Problem(cfg) }) if (problem != null) p.Add(problem);
+        if (cfg.StopWhenStored && !Ipc.GlamourLogInstalled) p.Add("Stopping when everything is stored needs the GlamourLog plugin");
+        if (cfg.WaitAt != WaitPlace.Nowhere && !Ipc.LifestreamInstalled) p.Add("Waiting at an inn, house or barracks needs the Lifestream plugin");
+        else if (cfg.WaitAt == WaitPlace.Barracks && !Squadron.HasBarracks) p.Add("Waiting at the barracks needs a Grand Company");
+        if (cfg.KeepUpgrades && (cfg.Desynth || cfg.TurnIn || cfg.Discard) && !Ipc.GearsetterInstalled) p.Add("Keeping upgrades needs the Gearsetter plugin");
         return p.Distinct().ToList();
     }
 
@@ -116,6 +124,7 @@ public sealed class Session : IDisposable
     {
         if (!Ipc.NavInstalled) yield return "vnavmesh isn't installed or enabled (it does the walking)";
         if (!Ipc.BossModInstalled) yield return "BossMod isn't installed or enabled (it dodges mechanics)";
+        if (cfg.UseRotationSolver && !Ipc.RotationSolverInstalled) yield return "Rotation Solver isn't installed or enabled; switch to BossMod in Settings";
         if (cfg.UseWrath && !Ipc.WrathInstalled) yield return "Wrath Combo isn't installed or enabled; switch to BossMod in Settings";
     }
 
@@ -128,6 +137,8 @@ public sealed class Session : IDisposable
         if (Inventory.EquippedItemLevel() is var il && il < needs) yield return $"{d.Name} needs item level {needs}; yours is {il}";
         if (mode != EntryMode.Unsynced && Services.PlayerState.ClassJob.ValueNullable?.IsLimitedJob == true) yield return "Limited jobs can only enter unsynced";
         if (mode is EntryMode.DutySupport or EntryMode.Trust && !GameUi.InDuty && Party.Size > 1) yield return $"{Catalog.Label(mode)} is for one player; leave your party first";
+        if (d.Exercise != 0 && !Catalog.ExerciseFits(d)) yield return $"{d.Name} is for another role";
+        if (mode == EntryMode.Novice && !GameUi.InDuty && Party.Size > 1) yield return "Hall of the Novice is for one player; leave your party first";
         if (mode == EntryMode.Variant && !GameUi.InDuty && !Party.Leading) yield return "Only the party leader can register for a variant dungeon";
         if (mode == EntryMode.Squadron && !GameUi.InDuty && Squadron.Problem(d) is { } s) yield return s;
         if (catalog.RouteFor(d) is not { } route) yield return $"There's no route for {d.Name}";
@@ -147,8 +158,18 @@ public sealed class Session : IDisposable
         if (cfg.StopAtLevel && Services.PlayerState.Level >= cfg.StopLevel) return $"Your job is level {Services.PlayerState.Level}, and runs stop at {cfg.StopLevel}";
         if (cfg.StopAtItemLevel && Inventory.EquippedItemLevel() is var il && il >= cfg.StopItemLevel) return $"Your gear averages item level {il}, and runs stop at {cfg.StopItemLevel}";
         if (cfg.StopWithoutRested && Services.PlayerState.BaseRestedExperience == 0) return "You have no rested EXP left, and runs stop without it";
+        if (cfg.StopSpells.Count > 0 && cfg.StopSpells.All(BlueMage.Learned)) return "You've learned every Blue Mage spell on your list";
+        if (cfg.StopWhenStored && cfg.Mode == PlayMode.OneDuty && catalog.Selected is { } s && Ipc.GlamourComplete(s.Id)) return $"GlamourLog has everything from {s.Name}";
+        if (cfg.StopWhenLearned && cfg.Mode == PlayMode.OneDuty && catalog.Selected is { } d && Unlocks(d.Id) is { Count: > 0 } all)
+        {
+            var held = Inventory.Counts();
+            if (all.All(i => Roller.Known(i) == true || held.ContainsKey(i))) return $"You have every card, minion and other unlock from {d.Name}";
+        }
         return null;
     }
+
+    /// <summary>What a duty drops that can be learned.</summary>
+    private List<uint> Unlocks(uint duty) => loot.ItemIds(duty).Where(i => Roller.Known(i) != null).ToList();
 
     private static string Count(int n) => $"{n} run{(n == 1 ? "" : "s")}";
 
@@ -211,6 +232,7 @@ public sealed class Session : IDisposable
         RunsDone = Desynthesized = TurnedIn = entry = entryRuns = 0;
         var inside = GameUi.InDuty ? Inside() : null;
         if (GameUi.InDuty && inside == null) { Finish("You're in a different duty. Leave it, or pick it here to carry on from where you are", failed: true); return; }
+        BossModules.Restore(cfg);
         if (!Presets.Install(cfg)) { Finish("BossMod didn't accept AetherDuty's presets", failed: true); return; }
         cts = new CancellationTokenSource();
         var ct = cts.Token;
@@ -221,6 +243,11 @@ public sealed class Session : IDisposable
         Goals.Start();
         protection.Start();
         roller.Start();
+        Retainers.Start();
+        OtherCharacters.Start(cfg);
+        Storage.Start();
+        Cards.Start();
+        noPlace = false;
         _ = Services.Framework.Run(() => Loop(inside, ct));
     }
 
@@ -257,12 +284,15 @@ public sealed class Session : IDisposable
     }
 
     /// <summary>Stops everything that could be moving your character or attacking.</summary>
-    private static void LetGo()
+    private void LetGo()
     {
         Ipc.StopMoving();
         if (Ipc.LifestreamBusy) Ipc.LifestreamAbort();
         if (Presets.IsOurs(Ipc.ActivePreset())) Ipc.ClearPreset();
-        Ipc.ReleaseWrath();
+        Ipc.ReleaseAttacks();
+        BossModules.Restore(cfg);
+        Retainers.LetGo();
+        OtherCharacters.LetGo();
         if (Services.Framework.IsInFrameworkUpdateThread && GameUi.InDuty) Chat.ExecuteCommand("/automove off");
     }
 
@@ -356,6 +386,9 @@ public sealed class Session : IDisposable
 
             while (true)
             {
+                // Everything below is about the character the runs started on.
+                if (!OtherCharacters.Home) throw new RunStopped("You're not on the character the runs started on");
+                Travel.Tickets = cfg.UseTickets;
                 Goals.Tick(force: true);
                 if ((Goals.Reached() ?? Reached()) is { } met) { end = met; break; }
                 if (StopAfterRun) { end = $"Stopped after {Count(RunsDone)}"; break; }
@@ -366,12 +399,16 @@ public sealed class Session : IDisposable
                 if (Problems(d, next.Mode).FirstOrDefault() is { } problem) throw new RunStopped(problem);
 
                 Current = d;
-                if (RunsDone > 0)
-                {
-                    await Commands(cfg.CommandsBetween, ct);
-                    if (cfg.WaitBetween > 0) { Status = $"Waiting {cfg.WaitBetween} seconds"; await Wait.Ms(cfg.WaitBetween * 1000, ct); }
-                }
+                if (RunsDone > 0) await Commands(cfg.CommandsBetween, ct);
+                await Retainers.Run(cfg, s => Status = s, ct);
+                await OtherCharacters.Run(cfg, s => Status = s, ct);
+                Goals.Tick(force: true, counting: false);
+                // Command missions start in the barracks, so going anywhere else first would be a detour.
+                bool place = next.Mode != EntryMode.Squadron;
+                if (place) await ToWaitingPlace(ct);
+                if (RunsDone > 0 && cfg.WaitBetween > 0) { Status = $"Waiting {cfg.WaitBetween} seconds"; await Wait.Ms(cfg.WaitBetween * 1000, ct); }
                 await Upkeep.Run(cfg, s => Status = s, ct);
+                if (place) await ToWaitingPlace(ct);                     // back from the mender
                 protection.Add(d.Id);
                 try { await Once(d, catalog.RouteFor(d)!, next.Mode, false, ct); }
                 catch (NoTrustParty ex)
@@ -384,6 +421,7 @@ public sealed class Session : IDisposable
                 partyless.Clear();
                 await Done(ct);
             }
+            await ToWaitingPlace(ct);
             if (!StopAfterRun) await Commands(cfg.CommandsAtEnd, ct);
             finished = true;
         }
@@ -402,6 +440,19 @@ public sealed class Session : IDisposable
         }
         // Not when you pressed Stop or Finish run, and not when something went wrong.
         if (finished && !StopAfterRun) await Leave(cfg.AtEnd);
+    }
+
+    private async Task ToWaitingPlace(CancellationToken ct)
+    {
+        if (cfg.WaitAt == WaitPlace.Nowhere || noPlace || GameUi.InDuty || Travel.At(cfg.WaitAt)) return;
+        await Wait.Must(() => GameUi.Ready && !GameUi.InCombat, 60_000, "Your character is busy", ct);
+        Status = "Going to where you wait";
+        try { await Travel.To(cfg.WaitAt, ct); }
+        catch (RunStopped ex)
+        {
+            noPlace = true;
+            RunLog.Add(ex.Message + ". Staying put until the next Start", LogKind.Warning);
+        }
     }
 
     private async Task Done(CancellationToken ct)
@@ -478,9 +529,12 @@ public sealed class Session : IDisposable
         Action<string> say = s => Status = s;
         await Belongings.Learn(cfg, protection, say, ct);
         await Belongings.Open(cfg, protection, say, ct);
-        if (cfg.EquipBest && (cfg.Desynth || cfg.TurnIn || cfg.Discard)) await Upkeep.Equip(cfg, s => Status = s, ct);
+        Travel.Tickets = cfg.UseTickets;
+        if (cfg.EquipBest && (cfg.Desynth || cfg.TurnIn || cfg.Discard || cfg.StoreArmoire || cfg.StoreDresser)) await Upkeep.Equip(cfg, s => Status = s, ct);
+        await Storage.Run(cfg, protection, say, ct);                     // before anything that destroys gear
         if (cfg.Desynth) Desynthesized += await Cleanup.Desynth.Run(cfg, protection, s => Status = s, ct);
         if (await Belongings.Discard(cfg, protection, say, ct) is > 0 and var gone) RunLog.Add($"Discarded {gone} stack{(gone == 1 ? "" : "s")}");
+        await Cards.Run(cfg, protection, say, ct);
         if (cfg.TurnIn && Inventory.FreeSlots() < cfg.TurnInBelowSlots && TurnIn.Worthwhile(protection))
         {
             int n = await TurnIn.Run(protection, s => Status = s, ct);

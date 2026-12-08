@@ -70,6 +70,8 @@ internal static class Presets
     {
         var moving = Moving(Range(cfg));
         var targeting = new Dictionary<string, (string, string)[]> { ["MiscAI.AutoTarget"] = [("Retarget", "Always"), ("Everything", "Enabled")] };
+        // BossMod's own rotations ask for the side they need; the other plugins only attack.
+        if (cfg.OthersAttack && cfg.MeleeSide != MeleeSide.Anywhere && PathRules.InRole("Melee")) moving["MiscAI.GoToPositional"] = [("Positional", cfg.MeleeSide.ToString())];
         bool ok = true;
         foreach (var (name, json) in new[]
                  {

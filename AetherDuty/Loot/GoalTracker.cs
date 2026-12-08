@@ -27,7 +27,7 @@ public sealed class GoalTracker(Configuration cfg)
     public void Tick(bool force = false, bool counting = true)
     {
         // Bags read as empty while loading; counting then would see everything "arrive" again afterwards.
-        if (GameUi.Loading || Services.ObjectTable.LocalPlayer == null) return;
+        if (OtherCharacters.Away || GameUi.Loading || Services.ObjectTable.LocalPlayer == null) return;
         if (!force && Environment.TickCount64 < nextPoll) return;
         nextPoll = Environment.TickCount64 + 1000;
 
