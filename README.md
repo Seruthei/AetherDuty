@@ -13,7 +13,7 @@ pick safe from desynthesis and Grand Company turn-ins, and stops once you have a
 
 - [vnavmesh](https://github.com/awgil/ffxiv_navmesh), which does the walking
 - BossMod, which moves, dodges and attacks
-- Optional: Wrath Combo (attacks instead of BossMod) and Lifestream (travel to your Grand Company)
+- Optional: Wrath Combo (attacks instead of BossMod) and Lifestream (travel to your Grand Company and squadron)
 
 ## Install
 
@@ -28,18 +28,27 @@ pick safe from desynthesis and Grand Company turn-ins, and stops once you have a
 
 ## What it does
 
-- **Running:** one duty, a playlist, or leveling that picks the highest Duty Support dungeon for your job. Enters with Duty
-  Support or unsynced and alone.
+- **Running:** one duty, a playlist, or leveling that picks the highest dungeon for your job.
+- **Ways in:** Duty Support, Trust, Squadron, unsynced, variant dungeons and the Duty Finder. The Duty Finder can match you
+  with other players, who may notice automated play.
 - **Pausing:** take over whenever you like. Resume carries on from where you're standing. If it gets stuck, it pauses and
   says why.
 - **Loot:** drops for each boss and coffer, with chances where they're known. Keep an item, or stop after a number of them.
 - **Between runs:** best gear, repairs, materia, food, desynthesis, Expert Delivery, and your own chat commands.
+- **Route builder:** records a route while you play a duty yourself. Edit it, try it out, or share it.
 - **Stopping:** after a number of runs, or at a loot goal, level, item level, or when rested EXP or bag space runs out.
+
+## Something went wrong?
+
+Press the bug icon at the top of the window, or type `/aed report`. Say what happened and press **Copy report and open
+GitHub**, then paste the report into the post that opens. It leaves out your character's name, your Windows user name and what
+you typed into settings. The page shows everything that's copied before you send it.
 
 ## Routes
 
 The routes AetherDuty comes with are from [AutoDuty](https://github.com/erdelf/AutoDuty), made by its authors and contributors.
-Thank you! To use your own in the same format, enter their folder under **Settings > Routes** and press **Reload**.
+Thank you! Make your own with the route builder, or enter a folder of routes in the same format under **Settings > Routes** and
+press **Reload**. Routes you make are kept with your settings, so updates don't change them.
 
 ## Commands
 
@@ -50,6 +59,7 @@ Thank you! To use your own in the same format, enter their folder under **Settin
 | `/aetherduty pause` | Pauses or resumes |
 | `/aetherduty finish` | Stops after the current run |
 | `/aetherduty stop` | Stops right away |
+| `/aetherduty report` | Reports a problem |
 
 ## Build it yourself (Windows)
 

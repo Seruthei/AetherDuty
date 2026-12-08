@@ -44,7 +44,7 @@ public sealed class LootTables
         }
         catch (Exception ex)
         {
-            Services.Log.Error(ex, $"Loot data {resource} couldn't be loaded");
+            RunLog.Add(ex, $"Loot data {resource} couldn't be loaded");
             return [];
         }
     }

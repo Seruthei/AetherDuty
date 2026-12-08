@@ -17,12 +17,17 @@ public sealed class Plugin : IDalamudPlugin
     private readonly Session session;
     private readonly WindowSystem windows = new("AetherDuty");
     private readonly MainWindow main;
+    private readonly RouteEditor editor;
+    private readonly RouteRecorder recorder;
+    private readonly WorldRoute world;
     private readonly IDalamudPluginInterface pi;
 
     public Plugin(IDalamudPluginInterface pi)
     {
         this.pi = pi;
         pi.Create<Services>();
+        RunLog.Open();
+        RunLog.Add($"AetherDuty {GetType().Assembly.GetName().Version?.ToString(3)} loaded");
         ECommonsMain.Init(pi, this);
         Fonts.Init(pi);
 
@@ -34,16 +39,21 @@ public sealed class Plugin : IDalamudPlugin
         var history = new History();
         history.Load();
         session = new Session(cfg, catalog, loot, history);
-        main = new MainWindow(cfg, catalog, loot, session);
+        editor = new RouteEditor(catalog);
+        recorder = new RouteRecorder(editor);
+        var routes = new RoutesPage(cfg, catalog, session, editor, recorder);
+        world = new WorldRoute(cfg, session, editor, recorder, routes);
+        main = new MainWindow(cfg, catalog, loot, session, routes, recorder, new ReportPage(cfg, session, catalog));
         windows.AddWindow(main);
-        windows.AddWindow(new Overlay(cfg, session, main));
+        windows.AddWindow(new Overlay(cfg, session, main, recorder));
 
         Services.Commands.AddHandler(Cmd, new CommandInfo(OnCommand)
         {
-            HelpMessage = "Open AetherDuty. '/aetherduty start' starts or resumes, '/aetherduty pause' pauses or resumes, '/aetherduty stop' stops right away, '/aetherduty finish' stops after the current run.",
+            HelpMessage = "Open AetherDuty. '/aetherduty start' starts or resumes, '/aetherduty pause' pauses or resumes, '/aetherduty stop' stops right away, '/aetherduty finish' stops after the current run, '/aetherduty report' reports a problem.",
         });
         Services.Commands.AddHandler(CmdShort, new CommandInfo(OnCommand) { ShowInHelp = false });
         Services.Framework.Update += OnUpdate;
+        pi.UiBuilder.Draw += world.Draw;
         pi.UiBuilder.Draw += windows.Draw;
         pi.UiBuilder.OpenMainUi += Open;
         pi.UiBuilder.OpenConfigUi += Open;
@@ -53,7 +63,10 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OnUpdate(IFramework _)
     {
-        if (session.Running || main.IsOpen) session.Goals.Tick(counting: session.Running);
+        Privacy.Tick();
+        if (session.Running || main.IsOpen) session.Goals.Tick(counting: session.Running && !session.Testing);
+        recorder.Tick(session.Running);
+        editor.Tick();
     }
 
     private void OnCommand(string _, string args)
@@ -64,6 +77,7 @@ public sealed class Plugin : IDalamudPlugin
             case "pause": if (session.Paused) session.Resume(); else session.Hold(); break;
             case "resume": session.Resume(); break;
             case "stop": session.Stop(); break;
+            case "report" or "bug" or "log": main.OpenReport(); break;
             case "finish": session.StopAfterRun = session.Running; break;
             default: main.Toggle(); break;
         }
@@ -72,6 +86,7 @@ public sealed class Plugin : IDalamudPlugin
     public void Dispose()
     {
         Services.Framework.Update -= OnUpdate;
+        pi.UiBuilder.Draw -= world.Draw;
         pi.UiBuilder.Draw -= windows.Draw;
         pi.UiBuilder.OpenMainUi -= Open;
         pi.UiBuilder.OpenConfigUi -= Open;
@@ -79,7 +94,10 @@ public sealed class Plugin : IDalamudPlugin
         Services.Commands.RemoveHandler(CmdShort);
         windows.RemoveAllWindows();
         Fonts.Dispose();
+        recorder.Dispose();
+        editor.Close();                                                  // saves what's still waiting
         session.Dispose();
         ECommonsMain.Dispose();
+        RunLog.Close();
     }
 }

@@ -25,6 +25,9 @@ public sealed class Session : IDisposable
     // Where the playlist is.
     private int entry, entryRuns;
 
+    /// <summary>Dungeons no Trust party could be made for, until a run has given the members experience.</summary>
+    private readonly HashSet<uint> partyless = [];
+
     public GoalTracker Goals { get; }
     public History History { get; }
     public bool Running => cts != null;
@@ -33,10 +36,14 @@ public sealed class Session : IDisposable
     public bool StopAfterRun { get; set; }
     public DutyInfo? Current { get; private set; }
     /// <summary>The playlist entry being run, or -1.</summary>
-    public int CurrentEntry => Running && cfg.Mode == PlayMode.Playlist ? entry : -1;
+    public int CurrentEntry => Running && !Testing && cfg.Mode == PlayMode.Playlist ? entry : -1;
     public bool Failed { get; private set; }
     public int RunsDone { get; private set; }
     public float RouteProgress { get; private set; }
+    /// <summary>The route being walked, for drawing it in the world.</summary>
+    internal PathRunner? Runner { get; private set; }
+    /// <summary>Trying out a route from the route builder, not a real run.</summary>
+    public bool Testing { get; private set; }
     public List<TimeSpan> RunTimes { get; } = [];
     public Stopwatch Elapsed { get; } = new();
     public int Desynthesized { get; private set; }
@@ -80,10 +87,7 @@ public sealed class Session : IDisposable
     /// <summary>Everything that would keep the runs from starting.</summary>
     public List<string> Problems()
     {
-        var p = new List<string>();
-        if (!Ipc.NavInstalled) p.Add("vnavmesh isn't installed or enabled (it does the walking)");
-        if (!Ipc.BossModInstalled) p.Add("BossMod isn't installed or enabled (it dodges mechanics)");
-        if (cfg.UseWrath && !Ipc.WrathInstalled) p.Add("Wrath Combo isn't installed or enabled; switch to BossMod in Settings");
+        var p = Tools().ToList();
         if (!Services.PlayerState.IsLoaded) { p.Add("Log in to a character"); return p; }
         switch (cfg.Mode)
         {
@@ -106,12 +110,24 @@ public sealed class Session : IDisposable
         return p.Distinct().ToList();
     }
 
+    private IEnumerable<string> Tools()
+    {
+        if (!Ipc.NavInstalled) yield return "vnavmesh isn't installed or enabled (it does the walking)";
+        if (!Ipc.BossModInstalled) yield return "BossMod isn't installed or enabled (it dodges mechanics)";
+        if (cfg.UseWrath && !Ipc.WrathInstalled) yield return "Wrath Combo isn't installed or enabled; switch to BossMod in Settings";
+    }
+
     private IEnumerable<string> Problems(DutyInfo d, EntryMode mode)
     {
         if (!Catalog.Unlocked(d)) yield return $"{d.Name} isn't unlocked on this character";
+        if (!d.Ways.Contains(mode)) { yield return d.Ways.Count == 0 ? $"AetherDuty can't enter {d.Name} yet" : $"{d.Name} can't be entered with {Catalog.Label(mode)}; pick another way"; yield break; }
         if (Services.PlayerState.Level < d.Level) yield return $"{d.Name} needs level {d.Level}; your current job is level {Services.PlayerState.Level}";
-        if (mode == EntryMode.DutySupport && !d.DutySupport) yield return $"{d.Name} has no Duty Support";
-        if (mode == EntryMode.Unsynced && !d.AllowsUnsynced) yield return $"{d.Name} can't be entered unsynced";
+        int needs = mode switch { EntryMode.Unsynced => 0, EntryMode.Squadron => d.SquadronItemLevel, _ => d.ItemLevel };
+        if (Inventory.EquippedItemLevel() is var il && il < needs) yield return $"{d.Name} needs item level {needs}; yours is {il}";
+        if (mode != EntryMode.Unsynced && Services.PlayerState.ClassJob.ValueNullable?.IsLimitedJob == true) yield return "Limited jobs can only enter unsynced";
+        if (mode is EntryMode.DutySupport or EntryMode.Trust && !GameUi.InDuty && Party.Size > 1) yield return $"{Catalog.Label(mode)} is for one player; leave your party first";
+        if (mode == EntryMode.Variant && !GameUi.InDuty && !Party.Leading) yield return "Only the party leader can register for a variant dungeon";
+        if (mode == EntryMode.Squadron && !GameUi.InDuty && Squadron.Problem(d) is { } s) yield return s;
         if (catalog.RouteFor(d) is not { } route) yield return $"There's no route for {d.Name}";
         else if (route.File.Missing.Count > 0)
             yield return Catalog.Options(d, Catalog.OnTank).Find(o => o.File.Missing.Count == 0) is { } works
@@ -156,7 +172,8 @@ public sealed class Session : IDisposable
             case PlayMode.Leveling:
                 if (Services.PlayerState.Level >= MaxLevel()) return (null, default, $"This job reached level {Services.PlayerState.Level}");
                 catalog.CheckCharacter();
-                return (catalog.ForLeveling(), EntryMode.DutySupport, "There's no dungeon left your job can run for leveling");
+                var level = catalog.ForLeveling(partyless);
+                return (level, level == null ? default : catalog.LevelingWay(level), "There's no dungeon left your job can run for leveling");
             default:
                 return cfg.Runs > 0 && RunsDone >= cfg.Runs ? (null, default, $"Finished {Count(RunsDone)}") : (catalog.Selected, cfg.Entry, "No duty is picked");
         }
@@ -174,7 +191,7 @@ public sealed class Session : IDisposable
                 entry = i;
                 return (catalog.Find(cfg.Playlist[i].Duty)!, cfg.Playlist[i].Entry);
             case PlayMode.Leveling:
-                return catalog.Duties.Find(d => d.DutySupport && Here(d)) is { } x ? (x, EntryMode.DutySupport) : null;
+                return catalog.Duties.Find(d => d.DutySupport && Here(d)) is { } x ? (x, catalog.LevelingWay(x)) : null;
             default:
                 return Here(catalog.Selected) ? (catalog.Selected!, cfg.Entry) : null;
         }
@@ -197,6 +214,7 @@ public sealed class Session : IDisposable
         var ct = cts.Token;
         StopAfterRun = Failed = false;
         RunTimes.Clear();
+        partyless.Clear();
         Elapsed.Restart();
         Goals.Start();
         protection.Start();
@@ -213,7 +231,8 @@ public sealed class Session : IDisposable
         LetGo();
         RunLog.Add(reason.Length > 0 ? "Paused: " + reason : "Paused", reason.Length > 0 ? LogKind.Warning : LogKind.Info);
         if (reason.Length == 0) return;
-        Services.Chat.PrintError($"[AetherDuty] Paused: {reason}. Fix it by hand, then press Resume.");
+        Report.Capture(Current, Runner);
+        Services.Chat.PrintError($"[AetherDuty] Paused: {reason}. Fix it by hand, then press Resume. To report it, type /aed report");
         if (cfg.SoundAtEnd) Chime();
     }
 
@@ -236,6 +255,75 @@ public sealed class Session : IDisposable
         if (Presets.IsOurs(Ipc.ActivePreset())) Ipc.ClearPreset();
         Ipc.ReleaseWrath();
         if (Services.Framework.IsInFrameworkUpdateThread && GameUi.InDuty) Chat.ExecuteCommand("/automove off");
+    }
+
+    // ---------------- trying out a route ----------------
+
+    /// <summary>Walks part of a route in the duty you're in. It doesn't leave, clean up or count as a run. Returns why it can't, or null.</summary>
+    public string? Test(DutyInfo d, RouteOption route, int from, int last)
+    {
+        if (Running) return "Stop the current run first";
+        if (Tools().FirstOrDefault() is { } t) return t;
+        if (!GameUi.InDuty || Services.ClientState.TerritoryType != d.Territory) return $"Go into {d.Name} first";
+        if (route.File.Missing.Count > 0) return "This route has steps AetherDuty can't do yet: " + string.Join(", ", route.File.Missing);
+        if (!Presets.Install(cfg)) return "BossMod didn't accept AetherDuty's presets";
+        cts = new CancellationTokenSource();
+        var ct = cts.Token;
+        StopAfterRun = Failed = dutyComplete = false;
+        Testing = true;
+        Current = d;
+        RouteProgress = 0;
+        Elapsed.Restart();
+        _ = Services.Framework.Run(() => Trial(d, route, from, last, ct));
+        return null;
+    }
+
+    private async Task Trial(DutyInfo d, RouteOption route, int from, int last, CancellationToken ct)
+    {
+        var preset = Ipc.ActivePreset();
+        string end = "Stopped trying the route";
+        bool failed = false;
+        try
+        {
+            await Walker(route, catalog.WayFor(d)).Run(true, ct, from, last);
+            end = dutyComplete ? "Tried the route, and the duty is complete" : last == from ? $"Tried step {from + 1}" : "Tried the route";
+        }
+        catch (OperationCanceledException) { }
+        catch (RunStopped ex) { end = ex.Message; failed = true; }
+        catch (Exception ex)
+        {
+            RunLog.Add(ex, "Trying a route failed");
+            end = "Something went wrong: " + ex.Message;
+            failed = true;
+        }
+        finally { Close(preset, end, failed); }
+    }
+
+    private PathRunner Walker(RouteOption route, EntryMode mode)
+    {
+        PathRunner? runner = null;
+        return Runner = runner = new PathRunner(cfg, route, mode, () => dutyComplete, s =>
+        {
+            Status = s;
+            RouteProgress = (float)(runner?.Index ?? 0) / Math.Max(1, route.File.Steps.Count);
+        }, Hold);
+    }
+
+    /// <summary>Gives everything back at the end of the runs or a try.</summary>
+    private void Close(string? preset, string end, bool failed)
+    {
+        Pause.Set(false);
+        PauseReason = "";
+        if (failed) Report.Capture(Current, Runner);                     // before everything is let go
+        LetGo();
+        if (!string.IsNullOrEmpty(preset) && !Presets.IsOurs(preset)) Ipc.SetPreset(preset);
+        Elapsed.Stop();
+        cts?.Dispose();
+        cts = null;
+        Current = null;
+        Runner = null;
+        Testing = false;
+        Finish(end, failed);
     }
 
     // ---------------- running ----------------
@@ -276,7 +364,15 @@ public sealed class Session : IDisposable
                 }
                 await Upkeep.Run(cfg, s => Status = s, ct);
                 protection.Add(d.Id);
-                await Once(d, catalog.RouteFor(d)!, next.Mode, false, ct);
+                try { await Once(d, catalog.RouteFor(d)!, next.Mode, false, ct); }
+                catch (NoTrustParty ex)
+                {
+                    if (cfg.Mode != PlayMode.Leveling) throw new RunStopped(ex.Message);
+                    RunLog.Add(ex.Message + ". Trying a lower dungeon", LogKind.Warning);
+                    partyless.Add(d.Id);
+                    continue;
+                }
+                partyless.Clear();
                 await Done(ct);
             }
             if (!StopAfterRun) await Commands(cfg.CommandsAtEnd, ct);
@@ -286,21 +382,13 @@ public sealed class Session : IDisposable
         catch (RunStopped ex) { end = ex.Message; failed = true; }
         catch (Exception ex)
         {
-            Services.Log.Error(ex, "Run failed");
+            RunLog.Add(ex, "Run failed");
             end = "Something went wrong: " + ex.Message;
             failed = true;
         }
         finally
         {
-            Pause.Set(false);
-            PauseReason = "";
-            LetGo();
-            if (!string.IsNullOrEmpty(preset) && !Presets.IsOurs(preset)) Ipc.SetPreset(preset);
-            Elapsed.Stop();
-            cts?.Dispose();
-            cts = null;
-            Current = null;
-            Finish(end, failed);
+            Close(preset, end, failed);
             if (cfg.SoundAtEnd && (finished || failed)) Chime();
         }
         // Not when you pressed Stop or Finish run, and not when something went wrong.
@@ -331,8 +419,8 @@ public sealed class Session : IDisposable
         foreach (var c in commands.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
         {
             // Anything that isn't a command would be said out loud in chat.
-            if (!c.StartsWith('/')) { RunLog.Add($"Skipped \"{c}\": commands start with a slash", LogKind.Warning); continue; }
-            RunLog.Add("Command: " + c);
+            if (!c.StartsWith('/')) { RunLog.Add($"Skipped \"{c.Split(' ')[0]}\": commands start with a slash", LogKind.Warning); continue; }
+            RunLog.Add("Command: " + Privacy.Command(c));
             if (!Services.Commands.ProcessCommand(c)) Chat.ExecuteCommand(c);
             await Wait.Ms(500, ct);
         }
@@ -347,16 +435,11 @@ public sealed class Session : IDisposable
         {
             Status = $"Entering {d.Name}";
             await Wait.Must(() => GameUi.Ready && !GameUi.InCombat, 60_000, "Your character is busy", ct);
-            await Entrance.Enter(d, mode, ct);
+            await Entrance.Enter(d, mode, cfg, s => Status = s, ct);
         }
 
         long began = Pause.Now;
-        PathRunner? runner = null;
-        runner = new PathRunner(cfg, route, mode, () => dutyComplete, s =>
-        {
-            Status = s;
-            RouteProgress = (float)(runner?.Index ?? 0) / route.File.Steps.Count;
-        }, Hold);
+        var runner = Walker(route, mode);
         string result = "Stopped";
         TimeSpan Took() => TimeSpan.FromMilliseconds(Pause.Now - began);
         try
@@ -397,7 +480,7 @@ public sealed class Session : IDisposable
         status = message;
         Failed = failed;
         RunLog.Add("Ended: " + message, failed ? LogKind.Error : LogKind.Info);
-        if (failed) Services.Chat.PrintError("[AetherDuty] " + message);
+        if (failed) Services.Chat.PrintError($"[AetherDuty] {message}. If that looks wrong, type /aed report");
         else Services.Chat.Print("[AetherDuty] " + message);
     }
 }

@@ -14,7 +14,7 @@ namespace AetherDuty.Windows;
 
 public sealed class MainWindow : AppWindow
 {
-    private enum Page { Run, Duties, Loot, Goals, Cleanup, History, Log, Settings }
+    private enum Page { Run, Duties, Routes, Loot, Goals, Cleanup, History, Log, Settings, Report }
 
     private static readonly string[] Expansions = ["A Realm Reborn", "Heavensward", "Stormblood", "Shadowbringers", "Endwalker", "Dawntrail"];
 
@@ -22,6 +22,9 @@ public sealed class MainWindow : AppWindow
     private readonly Catalog catalog;
     private readonly LootTables loot;
     private readonly Session session;
+    private readonly RoutesPage routes;
+    private readonly RouteRecorder recorder;
+    private readonly ReportPage report;
     private Page page = Page.Run;
     private string dutySearch = "", lootSearch = "";
     private readonly SettingsForm form = new();
@@ -29,9 +32,16 @@ public sealed class MainWindow : AppWindow
     private List<string> problems = [];
     private long nextCheck;
 
-    public MainWindow(Configuration cfg, Catalog catalog, LootTables loot, Session session)
+    public MainWindow(Configuration cfg, Catalog catalog, LootTables loot, Session session, RoutesPage routes, RouteRecorder recorder, ReportPage report)
         : base("AetherDuty", "AetherDutyMain", new Vector2(980, 680), new Vector2(760, 440)) =>
-        (this.cfg, this.catalog, this.loot, this.session) = (cfg, catalog, loot, session);
+        (this.cfg, this.catalog, this.loot, this.session, this.routes, this.recorder, this.report) = (cfg, catalog, loot, session, routes, recorder, report);
+
+    public void OpenReport()
+    {
+        SetMinimized(false);
+        IsOpen = true;
+        page = Page.Report;
+    }
 
     // ================================================================== frame
 
@@ -51,6 +61,7 @@ public sealed class MainWindow : AppWindow
         get
         {
             if (session.Running) return Overlay.Line(session);
+            if (recorder.On) return ($"{recorder.Status}, {recorder.Added} steps", Theme.Red);
             if (session.Failed) return (session.Status, Theme.Red);
             // Before the first run, say what's still needed rather than "Ready".
             return problems.Count > 0 ? ("To start: " + problems[0], Theme.Amber) : (session.Status, Theme.TextMuted);
@@ -59,6 +70,10 @@ public sealed class MainWindow : AppWindow
 
     protected override void DrawActions()
     {
+        // Always in the same place, and colored when something just went wrong.
+        if (Widgets.IconButton("##report", FontAwesomeIcon.Bug, "Report a problem", session.Failed || session.PauseReason.Length > 0 ? Theme.Amber : null, ImGui.GetFrameHeight())) OpenReport();
+        ImGui.SameLine();
+        if (recorder.On) { RoutesPage.RecordButtons(recorder); return; }
         if (!session.Running)
         {
             if (Widgets.Button("Start", ButtonKind.Primary, Theme.Px(110), enabled: problems.Count == 0, icon: FontAwesomeIcon.Play)) session.Start();
@@ -83,6 +98,7 @@ public sealed class MainWindow : AppWindow
         NavSection("Duty");
         Entry(Page.Run, "Run", FontAwesomeIcon.Play);
         Entry(Page.Duties, "Duties", FontAwesomeIcon.Dungeon, catalog.CanRun);
+        Entry(Page.Routes, "Route builder", FontAwesomeIcon.Route, catalog.Own.Count > 0 ? catalog.Own.Count : -1);
         NavSection("Loot");
         Entry(Page.Loot, "Loot table", FontAwesomeIcon.Gem);
         Entry(Page.Goals, "Goals & stopping", FontAwesomeIcon.Bullseye, cfg.Goals.Count + cfg.KeptItems.Count(i => !cfg.Goals.Exists(g => g.ItemId == i)), Theme.Teal);
@@ -92,6 +108,7 @@ public sealed class MainWindow : AppWindow
         NavSection("Activity");
         Entry(Page.History, "History", FontAwesomeIcon.ChartBar);
         Entry(Page.Log, "Log", FontAwesomeIcon.List);
+        Entry(Page.Report, "Report a problem", FontAwesomeIcon.Bug);
         NavSection("Support AetherDuty");
         NavLink("Buy Me a Coffee", "https://buymeacoffee.com/seruthei", FontAwesomeIcon.Coffee);
         NavLink("Patreon", "https://www.patreon.com/seruthei", FontAwesomeIcon.Heart);
@@ -108,12 +125,14 @@ public sealed class MainWindow : AppWindow
         {
             case Page.Run: DrawRun(width); break;
             case Page.Duties: DrawDuties(width); break;
+            case Page.Routes: routes.Draw(width); break;
             case Page.Loot: DrawLoot(width); break;
             case Page.Goals: DrawGoals(width); break;
             case Page.Cleanup: DrawCleanup(width); break;
             case Page.Settings: DrawSettings(width); break;
             case Page.History: DrawHistory(width); break;
             case Page.Log: DrawLog(width); break;
+            case Page.Report: report.Draw(width); break;
         }
     }
 
@@ -146,9 +165,10 @@ public sealed class MainWindow : AppWindow
         {
             Widgets.BeginCard(width);
             Widgets.CardTitle("How to run it");
-            int entry = cfg.Entry == EntryMode.DutySupport ? 0 : 1;
-            if (Widgets.Segmented("##entry", ref entry, ["Duty Support", "Unsynced, alone"], usable: i => i == 0 ? d.DutySupport : d.AllowsUnsynced))
-                Set(() => cfg.Entry = entry == 0 ? EntryMode.DutySupport : EntryMode.Unsynced);
+            // Only the ways this duty has.
+            int entry = d.Ways.IndexOf(cfg.Entry);
+            if (d.Ways.Count > 0 && Widgets.Segmented("##entry", ref entry, d.Ways.Select(Catalog.Label).ToList(), Math.Min(Widgets.CardInnerWidth, Theme.Px(130) * d.Ways.Count))) Set(() => cfg.Entry = d.Ways[entry]);
+            WayOptions(d, cfg.Entry);
 
             bool endless = cfg.Runs == 0;
             if (Widgets.ToggleRow("Keep going until a goal is met or I stop it", ref endless)) Set(() => cfg.Runs = endless ? 0 : 1);
@@ -163,22 +183,79 @@ public sealed class MainWindow : AppWindow
             else if (!cfg.Goals.Exists(g => g.Enabled) && !cfg.StopAtLevel && !cfg.StopAtItemLevel && !cfg.StopWithoutRested)
                 Widgets.Colored("No goal is set, so this only ends when you stop it or your bags are full.", Theme.Amber);
 
-            // Only what this duty has for your job; nothing to choose means nothing shown.
+            // Only what this duty has for your job.
             var options = Catalog.Options(d, Catalog.OnTank);
-            if (options.Count > 1 && catalog.RouteFor(d) is { } current)
+            if (catalog.RouteFor(d) is { } current)
             {
                 ImGui.AlignTextToFramePadding();
                 ImGui.TextUnformatted("Route");
                 ImGui.SameLine();
                 int route = options.IndexOf(current);
-                if (Widgets.Select("##route", ref route, options.Select(o => o.Label + (o.File.Missing.Count > 0 ? "  (not supported yet)" : "")).ToList(), Math.Min(Theme.Px(420), Widgets.CardInnerWidth - Theme.Px(60))))
+                if (options.Count == 1) Widgets.Colored(current.Label, Theme.TextMuted);
+                else if (Widgets.Select("##route", ref route, options.Select(o => o.Label + (o.File.Missing.Count > 0 ? "  (not supported yet)" : "")).ToList(), Math.Min(Theme.Px(420), Widgets.CardInnerWidth - Theme.Px(190))))
                     Set(() => catalog.Choose(d, options[route]));
-                Widgets.Tip("Remembered for this duty, separately for tanks and other jobs.");
+                if (options.Count > 1) Widgets.Tip("Remembered for this duty, separately for tanks and other jobs.");
+                ImGui.SameLine();
+                if (Widgets.Button(current.File.Own ? "Edit" : "Edit a copy", ButtonKind.Ghost, small: true, icon: FontAwesomeIcon.Pen, enabled: !recorder.On)) { routes.Edit(d, current); page = Page.Routes; }
+                Widgets.Tip("Opens it in the route builder.");
             }
             Coffers();
             Widgets.EndCard();
         }
         GoalCard(width);
+    }
+
+    /// <summary>What the chosen way in needs you to know or decide.</summary>
+    private void WayOptions(DutyInfo d, EntryMode way)
+    {
+        switch (way)
+        {
+            case EntryMode.Trust: TrustOptions(); break;
+            case EntryMode.Squadron:
+                Widgets.Muted($"Costs {d.SquadronSeals:N0} company seals each run.");
+                bool lowest = cfg.SquadronLowest;
+                if (Widgets.ToggleRow("Take the members with the lowest level", ref lowest)) Set(() => cfg.SquadronLowest = lowest);
+                Widgets.Tip("Off: whoever you last selected in the game comes along.");
+                break;
+            case EntryMode.Unsynced:
+                Widgets.Muted(Party.Size > 1 ? $"Goes in with your party of {Party.Size}, without level sync." : "Goes in alone, without level sync.");
+                break;
+            case EntryMode.Variant:
+                Widgets.Muted(Party.Size > 1 ? $"Goes in with your party of {Party.Size}." : "Goes in alone. The route decides which ending you get.");
+                break;
+            case EntryMode.DutyFinder:
+                if (Party.Size < d.Players) Widgets.Colored("Other players will fill your party. They rely on you to do mechanics and may notice automated play.", Theme.Amber, wrap: true);
+                if (!Party.Leading) Widgets.Muted("Your party leader registers; AetherDuty accepts when the duty is ready.");
+                int minutes = cfg.QueueMinutes;
+                ImGui.AlignTextToFramePadding();
+                ImGui.TextUnformatted("Give up after waiting");
+                ImGui.SameLine();
+                if (Widgets.Number("##queue", ref minutes, 5, 240, 5)) Set(() => cfg.QueueMinutes = minutes);
+                ImGui.SameLine();
+                ImGui.AlignTextToFramePadding();
+                ImGui.TextUnformatted("minutes");
+                break;
+        }
+    }
+
+    private void TrustOptions()
+    {
+        int who = cfg.TrustLowest ? 0 : 1;
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("Trust party");
+        ImGui.SameLine();
+        if (Widgets.Segmented("##trust", ref who, ["Lowest level first", "My picks first"], Theme.Px(300))) Set(() => cfg.TrustLowest = who == 0);
+        if (cfg.TrustLowest) return;
+        float right = ImGui.GetCursorScreenPos().X + Widgets.CardInnerWidth, gap = Theme.Px(6), end = 0;
+        foreach (var (id, name) in Trust.Everyone)
+        {
+            float w = ImGui.CalcTextSize(name).X + Theme.Px(26);
+            if (end > 0 && end + gap + w <= right) ImGui.SameLine(0, gap);
+            bool on = cfg.TrustMembers.Contains(id);
+            if (Widgets.Button($"{name}##trust{id}", on ? ButtonKind.Good : ButtonKind.Secondary, w)) Set(() => { if (!cfg.TrustMembers.Remove(id)) cfg.TrustMembers.Add(id); });
+            end = ImGui.GetItemRectMax().X;
+        }
+        Widgets.Faint("Others fill in when someone you picked can't come or doesn't fit your role.");
     }
 
     private void Coffers()
@@ -211,6 +288,8 @@ public sealed class MainWindow : AppWindow
         ImGui.SetCursorScreenPos(p + Theme.Px(18, 88));
         Widgets.Pill($"Level {d.Level}", Theme.Text);
         if (d.DutySupport) { ImGui.SameLine(); Widgets.Pill("Duty Support", Theme.Teal); }
+        if (d.Trust) { ImGui.SameLine(); Widgets.Pill("Trust", Theme.Blue); }
+        if (d.Players > 4) { ImGui.SameLine(); Widgets.Pill($"{d.Players} players", Theme.Amber); }
         if (button != null)
         {
             ImGui.SetCursorScreenPos(p + new Vector2(width - Theme.Px(110), Theme.Px(14)));
@@ -260,8 +339,8 @@ public sealed class MainWindow : AppWindow
                 ImGui.SetCursorScreenPos(p + new Vector2(0, (h - ImGui.GetTextLineHeight()) / 2));
                 Widgets.Colored(Widgets.Fit(d == null ? "No route any more" : $"{d.Level}  {d.Name}", right - p.X - Theme.Px(410)), session.CurrentEntry == i ? Theme.Blue : d == null ? Theme.Red : Theme.Text);
                 ImGui.SetCursorScreenPos(new Vector2(right - Theme.Px(400), p.Y));
-                int entry = (int)e.Entry;
-                if (d != null && Widgets.Segmented("##entry", ref entry, ["Support", "Unsynced"], Theme.Px(170), k => k == 0 ? d.DutySupport : d.AllowsUnsynced)) change = () => e.Entry = (EntryMode)entry;
+                int entry = d?.Ways.IndexOf(e.Entry) ?? -1;
+                if (d is { Ways.Count: > 0 } && Widgets.Select("##entry", ref entry, d.Ways.Select(Catalog.Label).ToList(), Theme.Px(170))) change = () => e.Entry = d.Ways[entry];
                 ImGui.SetCursorScreenPos(new Vector2(right - Theme.Px(222), p.Y));
                 int runs = e.Runs;
                 if (Widgets.Number("##runs", ref runs, 1, 999, width: Theme.Px(112))) change = () => e.Runs = runs;
@@ -280,6 +359,8 @@ public sealed class MainWindow : AppWindow
             if (Widgets.Button("Add duties", icon: FontAwesomeIcon.Plus)) page = Page.Duties;
             bool repeat = cfg.RepeatPlaylist;
             if (Widgets.ToggleRow("Start over at the end, until a goal is met or I stop it", ref repeat)) Set(() => cfg.RepeatPlaylist = repeat);
+            if (cfg.Playlist.Exists(e => e.Entry == EntryMode.Trust)) TrustOptions();
+            if (cfg.Playlist.Exists(e => e.Entry == EntryMode.DutyFinder)) Widgets.Colored("Duty Finder entries can put you with other players.", Theme.Amber, wrap: true);
             Coffers();
         }
         Widgets.EndCard();
@@ -293,9 +374,16 @@ public sealed class MainWindow : AppWindow
         Numbers(width, $"{session.RunsDone}");
         Widgets.BeginCard(width);
         Widgets.CardTitle("Leveling", icon: FontAwesomeIcon.LevelUpAlt);
-        Widgets.Muted("Runs the highest dungeon your current job can do with Duty Support, and moves on to the next one as you level up. It looks again before every run.");
+        Widgets.Muted("Runs the highest dungeon your current job can do, and moves on to the next one as you level up. It looks again before every run.");
         using (ImRaii.Disabled(session.Running))
         {
+            int with = cfg.LevelWithTrust ? 1 : 0;
+            if (Widgets.Segmented("##with", ref with, ["Duty Support", "Trust"], Theme.Px(300))) Set(() => cfg.LevelWithTrust = with == 1);
+            if (cfg.LevelWithTrust)
+            {
+                Widgets.Muted("Trust levels its members along with you. It starts at level 71; below that, Duty Support is used. If no party can be made for a dungeon, a lower one is run.");
+                TrustOptions();
+            }
             bool stop = cfg.StopAtLevel;
             if (Widgets.ToggleRow("Stop at a level", ref stop)) Set(() => cfg.StopAtLevel = stop);
             if (stop)
@@ -376,7 +464,7 @@ public sealed class MainWindow : AppWindow
         {
             if (cfg.Mode == PlayMode.Playlist)
             {
-                Set(() => cfg.Playlist.Add(new PlaylistEntry { Duty = d.Id, Entry = fit.Mode ?? (d.DutySupport ? EntryMode.DutySupport : EntryMode.Unsynced) }));
+                Set(() => cfg.Playlist.Add(new PlaylistEntry { Duty = d.Id, Entry = catalog.WayFor(d) }));
                 Toasts.Show($"Added {d.Name} to the playlist", button: "Open", click: () => page = Page.Run);
                 return;
             }
@@ -384,9 +472,7 @@ public sealed class MainWindow : AppWindow
             Set(() =>
             {
                 cfg.SelectedDuty = d.Id;
-                if (fit.Mode is { } mode) cfg.Entry = mode;
-                else if (!d.DutySupport && d.AllowsUnsynced) cfg.Entry = EntryMode.Unsynced;
-                else if (d.DutySupport && !d.AllowsUnsynced) cfg.Entry = EntryMode.DutySupport;
+                cfg.Entry = catalog.WayFor(d);
             });
             page = Page.Run;
         }
@@ -401,7 +487,7 @@ public sealed class MainWindow : AppWindow
         dl.AddText(new Vector2(p.X + 12, y), Theme.U32(Theme.TextFaint), d.Level.ToString());
         dl.AddText(new Vector2(p.X + 50, y), Theme.U32(fit.Ok ? Theme.Text : Theme.TextFaint), d.Name);
         bool support = fit.Mode == EntryMode.DutySupport;
-        var tag = !fit.Ok ? fit.Short : support ? "Duty Support" : "Unsynced";
+        var tag = fit.Mode is { } way ? Catalog.Label(way) : fit.Short;
         dl.AddText(new Vector2(p.X + width - 12 - ImGui.CalcTextSize(tag).X, y), Theme.U32(!fit.Ok ? Theme.Amber : support ? Theme.Teal : Theme.TextMuted), tag);
     }
 
@@ -678,10 +764,12 @@ public sealed class MainWindow : AppWindow
 
     private void DrawLog(float width)
     {
-        Widgets.PageTitle("Log", "What AetherDuty did since the plugin was loaded, newest first.");
+        Widgets.PageTitle("Log", "What AetherDuty did lately, newest first.");
         Widgets.ToggleRow("Show every route step", ref showSteps);
         ImGui.SameLine();
-        var lines = RunLog.Lines.Where(l => showSteps || l.Kind != LogKind.Detail).Reverse().Take(300).ToList();
+        var lines = Enumerable.Reverse(RunLog.Lines).Where(l => showSteps || l.Kind != LogKind.Detail).Take(300).ToList();
+        if (Widgets.Button("Report a problem", icon: FontAwesomeIcon.Bug, small: true)) page = Page.Report;
+        ImGui.SameLine();
         if (Widgets.Button("Copy", icon: FontAwesomeIcon.Copy, small: true, enabled: lines.Count > 0))
         {
             ImGui.SetClipboardText(string.Join("\n", RunLog.Lines.Select(l => $"{l.Time:HH:mm:ss} {l.Text}")));
@@ -693,7 +781,7 @@ public sealed class MainWindow : AppWindow
         Widgets.BeginCard(width);
         foreach (var l in lines)
         {
-            Widgets.Colored(l.Time.ToString("HH:mm:ss"), Theme.TextFaint);
+            Widgets.Colored(l.Time.ToString(l.Time.Date == DateTime.Today ? "HH:mm:ss" : "MMM d, HH:mm"), Theme.TextFaint);
             ImGui.SameLine();
             Widgets.Colored(l.Text, l.Kind switch { LogKind.Error => Theme.Red, LogKind.Warning => Theme.Amber, LogKind.Detail => Theme.TextFaint, _ => Theme.Text }, wrap: true);
         }
@@ -718,6 +806,7 @@ public sealed class MainWindow : AppWindow
         form.Section("Routes", FontAwesomeIcon.Route, () =>
         {
             form.Text("Folder", cfg.PathsFolder, v => cfg.PathsFolder = v.Trim(), System.IO.Directory.Exists(PathFile.DefaultFolder) ? "Leave it empty to use the routes that come with AetherDuty." : "Where your route files are, in AutoDuty's format. Press Reload after changing it.", PathFile.DefaultFolder);
+            form.Toggle("Draw the route during runs", cfg.DrawRunRoute, v => cfg.DrawRunRoute = v, "Shows its steps in the world. The route builder has its own switch.");
             if (!catalog.FolderFound) form.Note("That folder doesn't exist.", Theme.Red);
             form.Button("Load the routes again", "Reload", () => { catalog.Load(); nextCheck = 0; Toasts.Show("Routes loaded"); }, "After changing the folder or the files in it.", !session.Running);
         });
@@ -728,7 +817,7 @@ public sealed class MainWindow : AppWindow
                 Dependency("vnavmesh", Ipc.NavInstalled, "walks");
                 Dependency("BossMod", Ipc.BossModInstalled, "moves, dodges and attacks");
                 Dependency("Wrath Combo", Ipc.WrathInstalled, "attacks instead of BossMod", optional: true);
-                Dependency("Lifestream", Ipc.LifestreamInstalled, "travels to your Grand Company and its mender", optional: true);
+                Dependency("Lifestream", Ipc.LifestreamInstalled, "travels to your Grand Company, its mender and your squadron", optional: true);
                 return false;
             });
         });

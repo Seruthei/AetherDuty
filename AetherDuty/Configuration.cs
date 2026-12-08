@@ -4,7 +4,8 @@ using Dalamud.Configuration;
 
 namespace AetherDuty;
 
-public enum EntryMode { DutySupport, Unsynced }
+/// <summary>How to get into a duty. Saved as numbers, so new ones go at the end.</summary>
+public enum EntryMode { DutySupport, Unsynced, Trust, Squadron, DutyFinder, Variant }
 public enum GoalCount { ObtainedThisSession, HeldInTotal }
 public enum PlayMode { OneDuty, Playlist, Leveling }
 public enum RepairMode { Off, Myself, Mender }
@@ -42,6 +43,17 @@ public sealed class Configuration : IPluginConfiguration
     public PlayMode Mode { get; set; } = PlayMode.OneDuty;
     public List<PlaylistEntry> Playlist { get; set; } = new();
     public bool RepeatPlaylist { get; set; }
+    public bool DrawEditedRoute { get; set; } = true;
+    public bool DrawRunRoute { get; set; }
+    /// <summary>Level with Trust where there is one, instead of Duty Support.</summary>
+    public bool LevelWithTrust { get; set; }
+    /// <summary>Take the Trust members with the lowest level. Off = the picked ones first.</summary>
+    public bool TrustLowest { get; set; } = true;
+    public HashSet<uint> TrustMembers { get; set; } = new();
+    /// <summary>Pick the squadron members with the lowest level instead of leaving your own choice.</summary>
+    public bool SquadronLowest { get; set; }
+    /// <summary>Give up when the Duty Finder takes longer than this.</summary>
+    public int QueueMinutes { get; set; } = 60;
     /// <summary>The small window shown while a run is going.</summary>
     public bool Overlay { get; set; } = true;
 

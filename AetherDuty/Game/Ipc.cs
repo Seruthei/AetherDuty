@@ -59,6 +59,8 @@ internal static class Ipc
         Try("BossMod active", () => Services.PluginInterface.GetIpcSubscriber<string?>("BossMod.Presets.GetActive").InvokeFunc());
     public static bool SetPreset(string name) =>
         Try("BossMod set", () => Services.PluginInterface.GetIpcSubscriber<string, bool>("BossMod.Presets.SetActive").InvokeFunc(name));
+    /// <summary>Whether BossMod has a module for this enemy, which means it's a boss.</summary>
+    public static bool KnowsBoss(uint baseId) => Try("BossMod module", () => Services.PluginInterface.GetIpcSubscriber<uint, bool>("BossMod.HasModuleByDataId").InvokeFunc(baseId));
     public static void ClearPreset() => Ask("BossMod.Presets.ClearActive");
 
     // ---------------- Wrath Combo ----------------

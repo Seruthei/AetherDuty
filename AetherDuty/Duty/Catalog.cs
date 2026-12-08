@@ -8,13 +8,26 @@ namespace AetherDuty.Duty;
 
 public sealed record DutyInfo(uint Id, string Name, int Level, int ItemLevel, uint Territory, uint Instance, uint Image, int Expansion, bool DutySupport, bool AllowsUnsynced, List<PathFile> Paths)
 {
+    public bool Trust { get; init; }
+    /// <summary>Level a squadron needs for it, or 0 when squadrons can't do it.</summary>
+    public int SquadronLevel { get; init; }
+    public int SquadronSeals { get; init; }
+    public int SquadronItemLevel { get; init; }
+    public bool InDutyFinder { get; init; }
+    public bool Variant { get; init; }
+    /// <summary>How many players it's made for.</summary>
+    public int Players { get; init; }
+
+    /// <summary>Every way in that the game offers for it.</summary>
+    public List<EntryMode> Ways { get; } = [];
+
     public bool Runnable => Paths.Exists(p => p.Missing.Count == 0);
 }
 
 /// <summary>One way to run a duty: a route file, with or without its wall-to-wall steps.</summary>
 public sealed record RouteOption(PathFile File, bool WallToWall, string Label)
 {
-    public string Key => File.FileName + (WallToWall ? "|w2w" : "");
+    public string Key => (File.Own ? "own|" : "") + File.FileName + (WallToWall ? "|w2w" : "");
 }
 
 /// <summary>Whether your character, on its current job, can run a duty right now.</summary>
@@ -36,22 +49,97 @@ public sealed class Catalog(Configuration cfg)
     public void Load()
     {
         var paths = PathFile.LoadAll(Folder);
-        var support = Services.Data.GetExcelSheet<DawnContent>().Select(d => d.Content.RowId).ToHashSet();
+        Own = PathFile.LoadAll(OwnFolder, own: true).SelectMany(p => p.Value).ToList();
+        foreach (var p in Own)
+            if (paths.TryGetValue(p.Territory, out var list)) list.Add(p); else paths[p.Territory] = [p];
+        var dawn = Services.Data.GetExcelSheet<DawnContent>().Where(d => d.Content.RowId != 0).DistinctBy(d => d.Content.RowId).ToDictionary(d => d.Content.RowId);
+        var squadron = Services.Data.GetExcelSheet<GcArmyCapture>().Where(c => c.Content.RowId != 0).DistinctBy(c => c.Content.RowId).ToDictionary(c => c.Content.RowId);
         Duties = Services.Data.GetExcelSheet<ContentFinderCondition>()
             .Where(c => c.RowId != 0 && paths.ContainsKey(c.TerritoryType.RowId) && c.Name.ExtractText().Length > 0)
             .Select(c => new DutyInfo(c.RowId, Title(c.Name.ExtractText()), c.ClassJobLevelRequired, c.ItemLevelRequired, c.TerritoryType.RowId,
-                c.ContentLinkType == 1 ? c.Content.RowId : 0, c.Image, (int)c.RequiredExVersion.RowId, support.Contains(c.RowId), c.AllowUndersized, paths[c.TerritoryType.RowId]))
+                c.ContentLinkType == 1 ? c.Content.RowId : 0, c.Image, (int)c.RequiredExVersion.RowId, dawn.ContainsKey(c.RowId), c.AllowUndersized && c.IsInDutyFinder, paths[c.TerritoryType.RowId])
+            {
+                // Unknown13 is set for exactly the dungeons that have Trust.
+                Trust = dawn.TryGetValue(c.RowId, out var t) && t.Unknown13 && t.RowId < 200,
+                SquadronLevel = squadron.TryGetValue(c.RowId, out var s) ? s.ClassJobLevelRequired : 0,
+                SquadronSeals = squadron.TryGetValue(c.RowId, out s) ? s.RequiredSeals : 0,
+                SquadronItemLevel = squadron.TryGetValue(c.RowId, out s) ? s.ItemLevelRequired : 0,
+                InDutyFinder = c.IsInDutyFinder,
+                Variant = c.ContentType.RowId == VariantType,
+                Players = c.ContentMemberType.ValueNullable is { } m ? m.MembersPerParty * System.Math.Max(1, (int)m.PartyCount) : 1,
+            })
             .OrderBy(d => d.Level).ThenBy(d => d.ItemLevel).ThenBy(d => d.Name).ToList();
+        foreach (var d in Duties) d.Ways.AddRange(WaysInto(d));
         Services.Log.Information($"{paths.Sum(p => p.Value.Count)} routes for {Duties.Count} duties, {Duties.Count(d => d.Runnable)} of them fully supported");
     }
+
+    private const uint VariantType = 30;
+
+    private static IEnumerable<EntryMode> WaysInto(DutyInfo d)
+    {
+        if (d.DutySupport) yield return EntryMode.DutySupport;
+        if (d.Trust) yield return EntryMode.Trust;
+        if (d.SquadronLevel > 0) yield return EntryMode.Squadron;
+        if (d.AllowsUnsynced) yield return EntryMode.Unsynced;
+        if (d.InDutyFinder) yield return EntryMode.DutyFinder;
+        if (d.Variant) yield return EntryMode.Variant;
+    }
+
+    public static string Label(EntryMode m) => m switch { EntryMode.DutySupport => "Duty Support", EntryMode.DutyFinder => "Duty Finder", _ => m.ToString() };
+
+    /// <summary>The way in to start with when you pick a duty: what works now, or the first one it has.</summary>
+    public EntryMode WayFor(DutyInfo d) => FitOf(d).Mode ?? d.Ways.FirstOrDefault();
 
     public DutyInfo? Find(uint id) => Duties.Find(d => d.Id == id);
     public DutyInfo? Selected => Find(cfg.SelectedDuty);
 
     /// <summary>The highest dungeon your current job can do with Duty Support. At the same level, the one with the lowest gear requirement.</summary>
-    public DutyInfo? ForLeveling() => Duties
-        .Where(d => FitOf(d).Mode == EntryMode.DutySupport && RouteFor(d) is { File.Missing.Count: 0 })
+    /// <param name="not">Dungeons to pass over, because no Trust party can be made for them.</param>
+    public DutyInfo? ForLeveling(HashSet<uint>? not = null) => Duties
+        .Where(d => FitOf(d).Mode == EntryMode.DutySupport && d.Players == 4 && not?.Contains(d.Id) != true && RouteFor(d) is { File.Missing.Count: 0 })
         .OrderByDescending(d => d.Level).ThenBy(d => d.ItemLevel).FirstOrDefault();
+
+    public EntryMode LevelingWay(DutyInfo d) => cfg.LevelWithTrust && d.Trust ? EntryMode.Trust : EntryMode.DutySupport;
+
+    // ---------------- your own routes ----------------
+
+    /// <summary>With the settings, so updating or removing the plugin doesn't touch them.</summary>
+    public static string OwnFolder => Path.Combine(Services.PluginInterface.GetPluginConfigDirectory(), "Routes");
+    public List<PathFile> Own { get; private set; } = [];
+
+    /// <summary>Takes in a route that was just made or changed.</summary>
+    public void Put(PathFile p)
+    {
+        Take(p.FileName);
+        Own.Add(p);
+        if (Duties.Find(d => d.Territory == p.Territory) is { } d) d.Paths.Add(p);   // duties in the same place share this list
+        else Load();
+    }
+
+    private void Take(string file)
+    {
+        Own.RemoveAll(p => p.FileName == file);
+        foreach (var d in Duties) d.Paths.RemoveAll(p => p.Own && p.FileName == file);
+    }
+
+    public void Remove(string file)
+    {
+        Take(file);
+        foreach (var k in cfg.Routes.Where(r => r.Value.StartsWith("own|" + file)).Select(r => r.Key).ToList()) cfg.Routes.Remove(k);
+        cfg.Save();
+    }
+
+    public void Renamed(string from, string to, PathFile now)
+    {
+        Take(from);
+        Put(now);
+        foreach (var (k, v) in cfg.Routes.ToList()) if (v.StartsWith("own|" + from)) cfg.Routes[k] = "own|" + to + v[("own|" + from).Length..];
+        cfg.Save();
+    }
+
+    /// <summary>The name of the duty in a territory, also without a route. Empty when it isn't a duty.</summary>
+    public static string NameOf(uint territory) =>
+        Services.Data.GetExcelSheet<TerritoryType>().GetRowOrDefault(territory)?.ContentFinderCondition.ValueNullable?.Name.ExtractText() is { Length: > 0 } n ? Title(n) : "";
 
     // ---------------- routes ----------------
 
@@ -59,7 +147,7 @@ public sealed class Catalog(Configuration cfg)
     public static List<RouteOption> Options(DutyInfo d, bool tank)
     {
         var res = new List<RouteOption>();
-        var mine = d.Paths.Where(p => tank ? !p.ForOthers : !p.ForTanks).ToList();
+        var mine = d.Paths.Where(p => !p.Own).Where(p => tank ? !p.ForOthers : !p.ForTanks).ToList();
         bool several = mine.Count(p => !p.WallToWall && !p.ForOthers) > 1;   // variant dungeons: one file per ending
         foreach (var p in mine.Where(p => !p.WallToWall).OrderBy(p => p.ForOthers))
             res.Add(new RouteOption(p, false, several ? p.Label : p.ForOthers ? "Normal pulls, route for non-tanks" : "Normal pulls"));
@@ -69,6 +157,11 @@ public sealed class Catalog(Configuration cfg)
         if (tank)
             foreach (var p in mine.Where(p => !p.WallToWall && p.HasWallToWallSteps))
                 res.Add(new RouteOption(p, true, several ? p.Label + ", wall-to-wall" : "Wall-to-wall"));
+        foreach (var p in d.Paths.Where(p => p.Own))
+        {
+            res.Add(new RouteOption(p, false, "Mine: " + p.Label));
+            if (p.HasWallToWallSteps) res.Add(new RouteOption(p, true, "Mine: " + p.Label + ", wall-to-wall"));
+        }
         return res;
     }
 
@@ -115,14 +208,18 @@ public sealed class Catalog(Configuration cfg)
         if (routes.TrueForAll(o => o.File.Missing.Count > 0))
             return No("No route yet", "The routes for your current job need steps AetherDuty can't do yet: " + string.Join(", ", routes.SelectMany(o => o.File.Missing).Distinct()));
 
-        // Limited jobs can't use Duty Support.
-        bool support = d.DutySupport && !job.IsLimitedJob;
-        if (support && itemLevel >= d.ItemLevel) return new Fit(EntryMode.DutySupport, "", "");
+        if (d.Ways.Count == 0) return No("Not supported yet", "AetherDuty can't enter this kind of duty yet.");
+
+        // Limited jobs can only go in unsynced.
+        bool support = d.DutySupport && !job.IsLimitedJob, geared = itemLevel >= d.ItemLevel;
+        if (support && geared) return new Fit(EntryMode.DutySupport, "", "");
         if (d.AllowsUnsynced && level >= d.Level + SoloLevels) return new Fit(EntryMode.Unsynced, "", "");
-        if (support) return No($"Needs item level {d.ItemLevel}", $"Your gear averages item level {itemLevel}; this needs {d.ItemLevel}.");
+        if (d.Variant && !job.IsLimitedJob && geared) return new Fit(EntryMode.Variant, "", "");
+        if (d.InDutyFinder && !job.IsLimitedJob && geared) return new Fit(EntryMode.DutyFinder, "", "");
+        if (!job.IsLimitedJob) return No($"Needs item level {d.ItemLevel}", $"Your gear averages item level {itemLevel}; this needs {d.ItemLevel}.");
         return d.AllowsUnsynced
-            ? No("Too hard alone", $"It has no Duty Support for you, and going in alone is only realistic from about level {d.Level + SoloLevels}.")
-            : No("Needs a party", "It can't be entered with Duty Support or alone.");
+            ? No("Too hard alone", $"Limited jobs have to go in unsynced, which is only realistic from about level {d.Level + SoloLevels}.")
+            : No("Not on this job", "Limited jobs can't enter it.");
     }
 
     public static bool Unlocked(DutyInfo d) => d.Instance != 0 && UIState.IsInstanceContentUnlocked(d.Instance);

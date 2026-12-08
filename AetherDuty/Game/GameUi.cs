@@ -21,6 +21,8 @@ internal static unsafe class GameUi
     public static bool InCombat => Services.Condition[ConditionFlag.InCombat];
     public static bool InDuty => Services.Condition[ConditionFlag.BoundByDuty];
     public static bool Dead => Services.ObjectTable.LocalPlayer is { CurrentHp: 0 };
+    /// <summary>Someone cast Raise on you and the game is asking whether to accept.</summary>
+    public static bool OfferedRaise => Dead && Services.ObjectTable.LocalPlayer!.StatusList.Any(s => s.StatusId is 148 or 1140);
     public static bool Loading => Services.Condition[ConditionFlag.BetweenAreas] || Services.Condition[ConditionFlag.BetweenAreas51];
 
     public static bool Occupied =>

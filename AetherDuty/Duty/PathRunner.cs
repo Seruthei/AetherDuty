@@ -27,16 +27,22 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
 
     public int Deaths { get; private set; }
     public int Index { get; private set; }
+    public List<PathStep> Steps => path.Steps;
+    public RouteOption Route => route;
+    public EntryMode Mode => mode;
 
     /// <param name="inside">You were already in the duty: start from where you are, not from the first step.</param>
-    public async Task Run(bool inside, CancellationToken ct)
+    /// <param name="from">The step to start from instead, or -1.</param>
+    /// <param name="last">Stop after this step.</param>
+    public async Task Run(bool inside, CancellationToken ct, int from = -1, int last = int.MaxValue)
     {
         Pause.StartsStepOver = true;
         Services.Framework.Update += Steer;
         try
         {
-            if (inside) CarryOnAt(Locate(path.Steps, GameUi.Position, -1, Skip));
-            await Walkthrough(ct);
+            if (from >= 0) CarryOnAt(from);
+            else if (inside) CarryOnAt(Locate(path.Steps, GameUi.Position, -1, Skip));
+            await Walkthrough(last, ct);
         }
         finally
         {
@@ -72,10 +78,10 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         CarryOnAt(Vector3.Distance(GameUi.Position, Pause.Position) < 10 || GameUi.Dead ? Index : Locate(path.Steps, GameUi.Position, Index, Skip));
     }
 
-    private async Task Walkthrough(CancellationToken ct)
+    private async Task Walkthrough(int last, CancellationToken ct)
     {
         if (cfg.UseWrath) Ipc.Wrath(true);
-        while (!completed())
+        while (!completed() && Index <= last)
         {
             ct.ThrowIfCancellationRequested();
             try { await Step(ct); }
@@ -100,7 +106,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         if (Skip(step) || !PathRules.Holds(step)) { Index++; return; }
         status($"Step {Index + 1}/{path.Steps.Count}: {step.Name}{(step.Note.Length > 0 ? $" ({step.Note})" : "")}");
 
-        if (logged != Index) RunLog.Add($"Step {Index + 1}/{path.Steps.Count} {step.Name} {string.Join(" ", step.Args)} from {GameUi.Position}", LogKind.Detail);
+        if (logged != Index) RunLog.Add($"Step {Index + 1}/{path.Steps.Count} {step.Name} {(step.Name.Equals("ChatCommand", StringComparison.OrdinalIgnoreCase) ? Privacy.Command(step.Arg(0)) : string.Join(" ", step.Args))} from {GameUi.Position}", LogKind.Detail);
         logged = Index;
         furthest = Math.Max(furthest, Index);
 
@@ -457,8 +463,13 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         if (++Deaths > 3) throw new RunStopped("Died more than three times in one run");
         status($"You died ({Deaths}/3), waiting to get back up");
         // Duty Support restarts the fight by itself; alone, the game asks whether to go back to the start.
-        if (!await Wait.For(() => !GameUi.Dead || completed(), 8000, ct))
+        // With other players, someone may raise you, and going back would lock you out of the fight.
+        bool others = mode is EntryMode.DutyFinder || Party.Size > 1 && mode is EntryMode.Unsynced or EntryMode.Variant;
+        if (!await Wait.For(() => !GameUi.Dead || completed() || GameUi.OfferedRaise, others ? 60_000 : 8000, ct) || GameUi.OfferedRaise)
+        {
+            await Wait.Ms(1500, ct);                                     // a raise replaces the question about going back
             await Wait.Must(() => !GameUi.Dead || completed() || (GameUi.YesNo(true) && false), 180_000, "Died and wasn't revived", ct);
+        }
         await Wait.Must(() => GameUi.Ready || completed(), 60_000, "Couldn't move after being revived", ct);
         engaging = holding = false;
         safeSpots.Reset();
