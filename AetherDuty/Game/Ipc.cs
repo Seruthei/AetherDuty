@@ -45,6 +45,8 @@ internal static class Ipc
     // ---------------- BossMod ----------------
 
     public static bool BossModInstalled => Services.PluginInterface.GetIpcSubscriber<string>("BossMod.Presets.GetActive").HasFunction;
+    /// <summary>BossMod Reborn, which answers to the same names but handles some fights differently.</summary>
+    public static bool UsesReborn => System.Linq.Enumerable.Any(Services.PluginInterface.InstalledPlugins, p => p.IsLoaded && p.InternalName == "BossModReborn");
     public static bool CreatePreset(string json) =>
         Try("BossMod create", () => Services.PluginInterface.GetIpcSubscriber<string, bool, bool>("BossMod.Presets.Create").InvokeFunc(json, true));
 

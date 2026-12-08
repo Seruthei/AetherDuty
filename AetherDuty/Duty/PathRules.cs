@@ -26,10 +26,11 @@ internal static class PathRules
 
     public const uint Sastasha = 1036, Xelphatol = 1113, Praetorium = 1044, MerchantsTale = 1315;
 
-    /// <summary>The ways through The Merchant's Tale that can be chosen, with the boss each ends at. 3, 5 and 9 have fights with rules of their own.</summary>
+    /// <summary>The ways through The Merchant's Tale that can be chosen, with the boss each ends at.</summary>
     public static readonly (int Path, string Boss)[] VariantPaths =
-        [(1, "Pari of Plenty"), (2, "Pari of Plenty"), (4, "Pari of Plenty"), (6, "Darya the Sea-maid"), (7, "Darya the Sea-maid"), (8, "Darya the Sea-maid"),
-         (10, "Lone Swordmaster"), (11, "Lone Swordmaster"), (12, "Lone Swordmaster"), (13, "Deadly Dandan")];
+        [(1, "Pari of Plenty"), (2, "Pari of Plenty"), (3, "Pari of Plenty"), (4, "Pari of Plenty"),
+         (5, "Darya the Sea-maid"), (6, "Darya the Sea-maid"), (7, "Darya the Sea-maid"), (8, "Darya the Sea-maid"),
+         (9, "Lone Swordmaster"), (10, "Lone Swordmaster"), (11, "Lone Swordmaster"), (12, "Lone Swordmaster"), (13, "Deadly Dandan")];
 
     /// <summary>The way being taken, set when a route starts.</summary>
     public static int VariantPath { get; set; } = 1;
@@ -50,8 +51,7 @@ internal static class PathRules
         bool coral = s.Name == "DutySpecificCode" && territory == Sastasha && s.Arg(0) is "1" or "2" or "3";
         bool wind = s.Name == "DutySpecificCode" && territory == Xelphatol && s.Arg(0) is "1" or "2";
         bool armor = s.Name == "DutySpecificCode" && territory == Praetorium && s.Arg(0) is "1" or "2";
-        // Only on ways that aren't offered.
-        bool special = s.Name == "DutySpecificCode" && territory == MerchantsTale;
+        bool special = s.Name == "DutySpecificCode" && territory == MerchantsTale && s.Arg(0) is "1" or "2" && uint.TryParse(s.Arg(1), out _);
         if (!Known.Contains(s.Name) && !coral && !wind && !armor && !special) return s.Name;
         if (s.Name == "Action" && ParseAction(s) == null) return "Action " + s.Arg(0);
         if (s.Name.Equals("WaitFor", StringComparison.OrdinalIgnoreCase) && !KnownWait(s.Arg(0).Split(';'))) return $"WaitFor {s.Arg(0).Split(';')[0]}";

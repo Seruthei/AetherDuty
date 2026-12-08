@@ -8,7 +8,7 @@ using Dalamud.Game.ClientState.Objects.Types;
 namespace AetherDuty.Duty;
 
 /// <summary>
-/// Fights where enemies each cast a deadly circle and the only safe place is where one of them was killed.
+/// Places BossMod doesn't go to by itself. Most are fights where enemies each cast a deadly circle and the only safe place is where one of them was killed.
 /// BossMod knows the circles, but keeps attacking until the last moment; this says where to go as soon as one dies.
 /// </summary>
 internal sealed class SafeSpots
@@ -23,17 +23,90 @@ internal sealed class SafeSpots
     private readonly Dictionary<ulong, Vector3> seen = new();
     private int deadBefore;
     private Vector3? spot;
+    private ulong sapling;
+    private bool reborn;
+    private long askedAt = -60_000;
 
     public void Reset()
     {
         seen.Clear();
         deadBefore = 0;
         spot = null;
+        sapling = 0;
     }
+
+    // ---------------- Dohn Mheg, Griaule: saplings feed the boss unless someone stands in between ----------------
+
+    private const uint Griaule = 0x98E, Sapling = 0xEFB;
+    private const ushort Feeding = 84;
+    private static readonly Vector2 GriauleCenter = new(7.17f, -339.12f);
+
+    /// <param name="Id">The sapling.</param>
+    /// <param name="Target">Who it's feeding: the boss while nobody has taken it.</param>
+    public readonly record struct Growth(ulong Id, Vector3 Position, ulong Target);
+
+    /// <summary>
+    /// BossMod Reborn always goes for the first sapling, even when a party member already has it. With Reborn, this goes by
+    /// BossMod's rules instead: the nearest one that's still free, and staying on its line once it's yours.
+    /// </summary>
+    private Vector3? Feed()
+    {
+        var boss = Services.ObjectTable.OfType<IBattleNpc>().FirstOrDefault(o => o.BaseId == Griaule && o.CurrentHp > 0);
+        if (boss == null || Services.ObjectTable.LocalPlayer is not { } me) return null;
+        if (Environment.TickCount64 - askedAt > 10_000) (askedAt, reborn) = (Environment.TickCount64, Ipc.UsesReborn);
+        if (!reborn) return null;
+        var all = Services.ObjectTable.OfType<IBattleNpc>().Where(o => o.BaseId == Sapling).Select(o => new Growth(o.GameObjectId, o.Position, FeedingTarget(o))).Where(g => g.Target != 0).ToList();
+        if (Intercept(all, boss.GameObjectId, me.GameObjectId, boss.Position, boss.HitboxRadius, me.Position, GriauleCenter) is not { } to) { sapling = 0; return null; }
+        if (to.Id != sapling) RunLog.Add($"Saplings: going to {to.Spot}, {all.Count(g => g.Target == boss.GameObjectId)} of {all.Count} still free", LogKind.Detail);
+        sapling = to.Id;
+        return to.Spot;
+    }
+
+    private static unsafe ulong FeedingTarget(IGameObject o)
+    {
+        foreach (ref var t in ((FFXIVClientStructs.FFXIV.Client.Game.Character.Character*)o.Address)->Vfx.Tethers)
+            if (t.Id == Feeding) return t.TargetId;
+        return 0;
+    }
+
+    /// <summary>Which sapling to take and where to stand for it, or null when there's none left to take.</summary>
+    public static (ulong Id, Vector3 Spot)? Intercept(List<Growth> all, ulong boss, ulong me, Vector3 bossAt, float bossSize, Vector3 from, Vector2 center)
+    {
+        int mine = all.FindIndex(g => g.Target == me);
+        (ulong, Vector3)? best = null;
+        float nearest = float.MaxValue;
+        foreach (var g in mine >= 0 ? [all[mine]] : all.Where(g => g.Target == boss).ToList())
+            foreach (var p in Line(g.Position, bossAt, bossSize, center))
+            {
+                float d = Flat(p, from);
+                if (d >= nearest) continue;
+                nearest = d;
+                best = (g.Id, p);
+            }
+        return best;
+    }
+
+    /// <summary>The places on the line between a sapling and the boss that count: inside the boss, it's fed anyway.</summary>
+    private static List<Vector3> Line(Vector3 sapling, Vector3 boss, float bossSize, Vector2 center)
+    {
+        var line = sapling - boss;
+        float length = Flat(sapling, boss);
+        var res = new List<Vector3>();
+        for (float at = bossSize + 0.75f; at < length - 0.5f; at += 0.25f)
+        {
+            var p = boss + line * (at / length);
+            if (Vector2.Distance(new(p.X, p.Z), center) < 17.5f) res.Add(p);
+        }
+        if (res.Count == 0 && length > 0.1f) res.Add(boss + line * Math.Clamp((bossSize + 0.75f) / length, 0, 1));
+        return res;
+    }
+
+    private static float Flat(Vector3 a, Vector3 b) => Vector2.Distance(new(a.X, a.Z), new(b.X, b.Z));
 
     /// <summary>Where to stand right now, or null when there's nothing special to do.</summary>
     public Vector3? Now()
     {
+        if (Feed() is { } between) return between;
         foreach (var f in Fights)
         {
             var alive = Services.ObjectTable.OfType<IBattleNpc>().Where(o => o.BaseId == f.Enemy && o.CurrentHp > 0).ToList();

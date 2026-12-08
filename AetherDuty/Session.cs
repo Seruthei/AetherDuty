@@ -135,7 +135,12 @@ public sealed class Session : IDisposable
         if (Services.PlayerState.Level < d.Level) yield return $"{d.Name} needs level {d.Level}; your current job is level {Services.PlayerState.Level}";
         int needs = mode switch { EntryMode.Unsynced => 0, EntryMode.Squadron => d.SquadronItemLevel, _ => d.ItemLevel };
         if (Inventory.EquippedItemLevel() is var il && il < needs) yield return $"{d.Name} needs item level {needs}; yours is {il}";
-        if (mode != EntryMode.Unsynced && Services.PlayerState.ClassJob.ValueNullable?.IsLimitedJob == true) yield return "Limited jobs can only enter unsynced";
+        if (mode == EntryMode.Crucible)
+        {
+            if (Services.PlayerState.ClassJob.RowId != Crucible.Beastmaster) yield return "The Crucible is for Beastmasters; switch to that job";
+            if (!GameUi.InDuty && Party.Size > 1) yield return "The Crucible is for one player; leave your party first";
+        }
+        else if (mode != EntryMode.Unsynced && Services.PlayerState.ClassJob.ValueNullable?.IsLimitedJob == true) yield return "Limited jobs can only enter unsynced";
         if (mode is EntryMode.DutySupport or EntryMode.Trust && !GameUi.InDuty && Party.Size > 1) yield return $"{Catalog.Label(mode)} is for one player; leave your party first";
         if (d.Exercise != 0 && !Catalog.ExerciseFits(d)) yield return $"{d.Name} is for another role";
         if (mode == EntryMode.Novice && !GameUi.InDuty && Party.Size > 1) yield return "Hall of the Novice is for one player; leave your party first";
@@ -403,8 +408,8 @@ public sealed class Session : IDisposable
                 await Retainers.Run(cfg, s => Status = s, ct);
                 await OtherCharacters.Run(cfg, s => Status = s, ct);
                 Goals.Tick(force: true, counting: false);
-                // Command missions start in the barracks, so going anywhere else first would be a detour.
-                bool place = next.Mode != EntryMode.Squadron;
+                // Command missions start in the barracks and the Crucible at Lauda, so going anywhere else first would be a detour.
+                bool place = next.Mode is not (EntryMode.Squadron or EntryMode.Crucible);
                 if (place) await ToWaitingPlace(ct);
                 if (RunsDone > 0 && cfg.WaitBetween > 0) { Status = $"Waiting {cfg.WaitBetween} seconds"; await Wait.Ms(cfg.WaitBetween * 1000, ct); }
                 await Upkeep.Run(cfg, s => Status = s, ct);

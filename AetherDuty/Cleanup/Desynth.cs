@@ -33,13 +33,21 @@ internal static class Desynth
         return skill < SkillCap.Value && skill < i.LevelItem.RowId + range;
     }
 
+    /// <summary>Whether it's a kind of gear you want desynthesized.</summary>
+    public static bool Wanted(Configuration cfg, uint id)
+    {
+        if (Services.Data.GetExcelSheet<Item>().GetRowOrDefault(id)?.EquipSlotCategory.ValueNullable is not { } s) return false;
+        if (s.MainHand > 0 || s.OffHand > 0) return cfg.DesynthWeapons;
+        return s.Ears > 0 || s.Neck > 0 || s.Wrists > 0 || s.FingerL > 0 || s.FingerR > 0 ? cfg.DesynthAccessories : cfg.DesynthArmor;
+    }
+
     public static async Task<int> Run(Configuration cfg, Protection protection, Action<string> status, CancellationToken ct)
     {
         if (!Unlocked) { status("Desynthesis isn't unlocked on this character"); return 0; }
         int done = 0;
         // Asked again for every item, since each one can raise the skill. When it's for experience, that comes before
         // seals; otherwise, with turn-ins on, anything the Grand Company takes is left for it.
-        bool Fits(uint id) => CanDesynth(id) &&
+        bool Fits(uint id) => CanDesynth(id) && Wanted(cfg, id) &&
             (cfg.DesynthOnlyForExp ? GivesExp(id, cfg.DesynthExpRange) : !(cfg.TurnIn && Protection.CanTurnIn(id)));
         var skipped = new System.Collections.Generic.HashSet<(InventoryType, int)>();
         while (true)

@@ -12,7 +12,7 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
 ## What you need
 
 - [vnavmesh](https://github.com/awgil/ffxiv_navmesh), which does the walking
-- BossMod, which moves, dodges and attacks
+- BossMod or BossMod Reborn, which moves, dodges and attacks
 - Optional:
   - Wrath Combo or Rotation Solver: attacks instead of BossMod
   - Lifestream: travels to your Grand Company, inns and houses, and between characters
@@ -35,8 +35,8 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
 
 - **Running:** one duty, a playlist, or leveling that picks the highest dungeon for your job.
 - **Finding a duty:** filter by type, difficulty, way in and expansion.
-- **Ways in:** Duty Support, Trust, Squadron, unsynced, variant dungeons, Hall of the Novice and the Duty Finder. The Duty
-  Finder can match you with other players, who may notice automated play.
+- **Ways in:** Duty Support, Trust, Squadron, unsynced, variant dungeons, Hall of the Novice, Beastmaster's Crucible and the
+  Duty Finder. The Crucible uses the team you set up in the game, and doesn't shop or use items. The Duty Finder can match you with other players, who may notice automated play.
 - **Pausing:** take over whenever you like. Resume carries on from where you're standing. If it gets stuck, it pauses and
   says why.
 - **Loot:** drops for each boss and coffer, with chances where they're known. Keep an item, or stop after a number of them.
@@ -54,8 +54,9 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
 
 ## Something went wrong?
 
-Press the bug icon at the top of the window, or type `/aed report`. Say what happened and press **Copy report and open
-GitHub**, then paste the report into the post that opens. It leaves out your character's name, your Windows user name and what
+Press the bug icon at the top of the window, or type `/aed report`. Say what happened and press **Copy report**, then
+paste it wherever you want to send it. Two more buttons also open a new GitHub post or #duty-discussion on the Aether Plugins
+Discord. The report leaves out your character's name, your Windows user name and what
 you typed into settings. The page shows everything that's copied before you send it.
 
 ## Routes

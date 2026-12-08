@@ -4,6 +4,7 @@ using System.Numerics;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Objects.Types;
 using ECommons.Automation;
+using ECommons.Automation.UIInput;
 using ECommons.UIHelpers.AddonMasterImplementations;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.Control;
@@ -76,6 +77,38 @@ internal static unsafe class GameUi
     {
         var a = Get(name);
         if (a != null) Callback.Fire(a, true, -1);
+    }
+
+    public static void Fire(string window, params object[] values)
+    {
+        var a = Get(window);
+        if (a != null) Callback.Fire(a, true, values);
+    }
+
+    /// <summary>Clicks a window's button by its node. False when it isn't there or can't be clicked yet.</summary>
+    public static bool Click(string window, uint node)
+    {
+        if (!IsReady(window)) return false;
+        var a = Get(window);
+        var b = a->GetComponentButtonById(node);
+        if (b == null || !b->IsEnabled) return false;
+        b->ClickAddonButton(a);
+        return true;
+    }
+
+    /// <summary>What the game is asking with yes or no, or empty.</summary>
+    public static string Question() => IsReady("SelectYesno") ? new AddonMaster.SelectYesno(Get("SelectYesno")).Text : "";
+
+    public static bool SelectIconString(string text)
+    {
+        if (text.Length == 0 || !IsReady("SelectIconString")) return false;
+        foreach (var e in new AddonMaster.SelectIconString(Get("SelectIconString")).Entries)
+        {
+            if (!e.Text.Contains(text, StringComparison.OrdinalIgnoreCase)) continue;
+            e.Select();
+            return true;
+        }
+        return false;
     }
 
     public static bool ClickTalk()

@@ -16,6 +16,8 @@ namespace AetherDuty;
 public static class Report
 {
     private const string Issues = "https://github.com/Seruthei/AetherDuty/issues/new";
+    /// <summary>#duty-discussion on the Aether Plugins server. Only opens for members.</summary>
+    public const string Discussion = "https://discord.com/channels/1579641844877369460/1579643776404562050";
     /// <summary>GitHub takes 65,536 characters in a post.</summary>
     private const int Longest = 58_000;
     /// <summary>GitHub refuses longer links, and signing in first makes them longer still.</summary>
@@ -132,13 +134,16 @@ public static class Report
         return Issues;
     }
 
+    /// <summary>As plain text, for anywhere that isn't GitHub.</summary>
+    public static string Plain(string description, string full) => (description.Trim().Length > 0 ? Privacy.Clean(description.Trim()) + "\n\n" : "") + full;
+
     /// <summary>Saves it as a file, for sending it some other way. Returns its path.</summary>
     public static string Save(string description, string full)
     {
         var folder = Path.Combine(Services.PluginInterface.GetPluginConfigDirectory(), "Reports");
         Directory.CreateDirectory(folder);
         var path = Path.Combine(folder, $"AetherDuty report {DateTime.Now:yyyy-MM-dd HH.mm.ss}.txt");
-        File.WriteAllText(path, (description.Trim().Length > 0 ? Privacy.Clean(description.Trim()) + "\n\n" : "") + full);
+        File.WriteAllText(path, Plain(description, full));
         return path;
     }
 }

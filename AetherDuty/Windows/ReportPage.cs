@@ -11,7 +11,7 @@ public sealed class ReportPage(Configuration cfg, Session session, Catalog catal
 {
     private string description = "", summary = "", full = "";
     private long madeAt;
-    private bool sent;
+    private string sent = "";
 
     public void Draw(float width)
     {
@@ -23,15 +23,31 @@ public sealed class ReportPage(Configuration cfg, Session session, Catalog catal
         Widgets.CardTitle("What went wrong?", icon: FontAwesomeIcon.Bug);
         ImGui.InputTextMultiline("##what", ref description, 2000, new Vector2(Widgets.CardInnerWidth, Theme.Px(90)));
         Widgets.Faint("For example: it kept running into a wall after the second boss.");
-        if (Widgets.Button("Copy report and open GitHub", ButtonKind.Primary, icon: FontAwesomeIcon.ExternalLinkAlt))
+        if (Widgets.Button("Copy report", ButtonKind.Primary, icon: FontAwesomeIcon.Copy))
+        {
+            Make();
+            ImGui.SetClipboardText(Report.Plain(description, full));
+            sent = "The report is copied. Paste it with Ctrl+V wherever you want to send it.";
+        }
+        Beside("Copy report and open GitHub");
+        if (Widgets.Button("Copy report and open GitHub", icon: FontAwesomeIcon.ExternalLinkAlt))
         {
             Make();
             ImGui.SetClipboardText(Report.Folded(full, description));
             Dalamud.Utility.Util.OpenLink(Report.Link(description, summary, session.Status));
-            sent = true;
+            sent = "The report is copied. On the GitHub page, click under \"Full report\", press Ctrl+V, then Create. You need a free GitHub account.";
         }
         Widgets.Tip("Opens your browser. Nothing is posted until you press Create there.");
-        ImGui.SameLine();
+        Beside("Copy report and open Discord");
+        if (Widgets.Button("Copy report and open Discord", icon: FontAwesomeIcon.Comments))
+        {
+            Make();
+            ImGui.SetClipboardText(Report.Plain(description, full));
+            Dalamud.Utility.Util.OpenLink(Report.Discussion);
+            sent = "The report is copied. In #duty-discussion, press Ctrl+V and send it. The page only opens if you've joined the Aether Plugins server.";
+        }
+        Widgets.Tip("Opens #duty-discussion on the Aether Plugins server. Nothing is posted until you send it there.");
+        Beside("Save as a file");
         if (Widgets.Button("Save as a file", icon: FontAwesomeIcon.Save))
         {
             Make();
@@ -43,15 +59,22 @@ public sealed class ReportPage(Configuration cfg, Session session, Catalog catal
             }
             catch (Exception ex) { Toasts.Show("Couldn't save the report: " + ex.Message, Theme.Red); }
         }
-        Widgets.Tip("For sending it some other way, for example without a GitHub account.");
-        if (sent) Widgets.Colored("The report is copied. On the GitHub page, click under \"Full report\", press Ctrl+V, then Create. You need a free GitHub account.", Theme.Good, wrap: true);
+        Widgets.Tip("For sending it as an attachment.");
+        if (sent.Length > 0) Widgets.Colored(sent, Theme.Good, wrap: true);
         Widgets.EndCard();
 
         Widgets.BeginCard(width);
         Widgets.CardTitle("What's in it", icon: FontAwesomeIcon.ShieldAlt);
-        Widgets.Muted("GitHub posts are public. Your character's name, your Windows user name and what you typed into settings are left out. This is everything that's copied, besides what you write above:");
+        Widgets.Muted("Posts on GitHub and Discord can be read by others. Your character's name, your Windows user name and what you typed into settings are left out. This is everything that's copied, besides what you write above:");
         ImGui.InputTextMultiline("##report", ref full, full.Length + 1, new Vector2(Widgets.CardInnerWidth, Theme.Px(300)), ImGuiInputTextFlags.ReadOnly);
         Widgets.EndCard();
+    }
+
+    /// <summary>Puts the next button on the same line if it fits.</summary>
+    private static void Beside(string label)
+    {
+        float end = ImGui.GetItemRectMax().X, right = ImGui.GetCursorScreenPos().X + Widgets.CardInnerWidth;
+        if (end + ImGui.CalcTextSize(label).X + Theme.Px(60) < right) ImGui.SameLine();
     }
 
     private void Make()

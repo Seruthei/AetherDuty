@@ -9,7 +9,13 @@ They still belong to their authors and aren't covered by AetherDuty's license.
 Source: https://github.com/erdelf/AutoDuty
 
 The signature used to find the game's function for entering Hall of the Novice in `AetherDuty/Duty/Entrance.cs` was also found
-through AutoDuty.
+through AutoDuty. So was what the windows of the Crucible of the Unbroken expect (`AetherDuty/Duty/Crucible.cs`), and how three fights in
+The Merchant's Tale go (`AetherDuty/Duty/PathRunner.cs`).
+
+## BossMod
+
+Where to stand for Griaule's saplings in Dohn Mheg (`AetherDuty/Duty/SafeSpots.cs`) follows BossMod's rules for that fight.
+Source: https://github.com/awgil/ffxiv_bossmod
 
 ## LuminaSupplemental.Excel
 

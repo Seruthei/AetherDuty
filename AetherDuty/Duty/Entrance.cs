@@ -28,6 +28,7 @@ internal static class Entrance
                 case EntryMode.Squadron: await Squadron.Register(d, cfg, status, ct); break;
                 case EntryMode.Variant: await RegisterVariant(d, ct); break;
                 case EntryMode.Novice: await RegisterExercise(d, ct); break;
+                case EntryMode.Crucible: await Crucible.Register(d, status, ct); break;
                 default: await RegisterInFinder(d, mode == EntryMode.Unsynced, status, ct); break;
             }
             await Accept(d, mode, cfg, status, ct);
@@ -40,7 +41,7 @@ internal static class Entrance
         await Wait.Must(() => GameUi.InDuty && !GameUi.Loading && Services.ClientState.TerritoryType == d.Territory, 120_000, $"Didn't arrive in {d.Name}", ct);
         await Wait.Must(() => GameUi.Ready, 180_000, "Couldn't move after arriving", ct);
         await Wait.Must(() => Ipc.NavReady, 600_000, "vnavmesh didn't finish the map", ct);
-        if (mode == EntryMode.Novice) { await Wait.For(() => Services.DutyState.IsDutyStarted, 5000, ct); return; }
+        if (mode is EntryMode.Novice or EntryMode.Crucible) { await Wait.For(() => Services.DutyState.IsDutyStarted, 5000, ct); return; }
         // The barrier at the start drops when the duty begins.
         await Wait.Must(() => Services.DutyState.IsDutyStarted, 120_000, "The duty didn't start", ct);
     }
@@ -175,22 +176,16 @@ internal static class Entrance
         int at = -1;
         await Wait.Must(() => (at = WindowText.PositionOf("VVDFinder", d.Name, variants)) >= 0, 10_000, $"{d.Name} isn't in your V&C Dungeon Finder", ct);
         await Wait.Ms(700, ct);
-        Fire("VVDFinder", 13, at + 1);                                   // the list starts with a heading
+        GameUi.Fire("VVDFinder", 13, at + 1);                                   // the list starts with a heading
         await Wait.Ms(500, ct);
-        Fire("VVDFinder", 12, 1);
+        GameUi.Fire("VVDFinder", 12, 1);
         await Wait.Ms(500, ct);
-        Fire("VVDFinder", 4, 0);
+        GameUi.Fire("VVDFinder", 4, 0);
         // Going in with fewer than four, it asks whether you're sure.
         await Wait.For(() => GameUi.IsReady("ContentsFinderConfirm") || GameUi.Loading || GameUi.YesNo(true), 5000, ct);
     }
 
     private static unsafe void OpenVariants() => AgentVVDFinder.Instance()->Show();
-
-    private static unsafe void Fire(string window, params object[] values)
-    {
-        var a = GameUi.Get(window);
-        if (a != null) ECommons.Automation.Callback.Fire(a, true, values);
-    }
 
     private static unsafe (bool Unrestricted, bool Sync, bool MinIl, bool NoEcho, bool Explorer) Settings()
     {

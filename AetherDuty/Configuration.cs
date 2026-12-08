@@ -5,7 +5,7 @@ using Dalamud.Configuration;
 namespace AetherDuty;
 
 /// <summary>How to get into a duty. Saved as numbers, so new ones go at the end.</summary>
-public enum EntryMode { DutySupport, Unsynced, Trust, Squadron, DutyFinder, Variant, Novice }
+public enum EntryMode { DutySupport, Unsynced, Trust, Squadron, DutyFinder, Variant, Novice, Crucible }
 public enum GoalCount { ObtainedThisSession, HeldInTotal }
 public enum PlayMode { OneDuty, Playlist, Leveling }
 public enum RepairMode { Off, Myself, Mender }
@@ -162,6 +162,10 @@ public sealed class Configuration : IPluginConfiguration
     public bool DesynthOnlyForExp { get; set; }
     /// <summary>An item gives experience while your skill is below its item level + this.</summary>
     public int DesynthExpRange { get; set; } = 50;
+    /// <summary>Which kinds of gear to desynthesize.</summary>
+    public bool DesynthWeapons { get; set; } = true;
+    public bool DesynthArmor { get; set; } = true;
+    public bool DesynthAccessories { get; set; } = true;
     public bool TurnIn { get; set; }
     /// <summary>Only touch items on the loot table of the duty being run.</summary>
     public bool OnlyThisDutysLoot { get; set; } = true;

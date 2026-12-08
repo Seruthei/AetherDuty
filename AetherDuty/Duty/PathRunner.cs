@@ -21,6 +21,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
     private readonly PathFile path = route.File;
     private bool stopForCombat = true;
     private readonly HashSet<int> beaten = [];
+    private readonly CrucibleBoard? board = Crucible.IsBoard(route.File.Territory) ? new(completed, hold) : null;
     private int furthest, logged = -1;
     private bool rebuilt;
     private long repeatingSince = -1;
@@ -39,6 +40,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         Pause.StartsStepOver = true;
         PathRules.VariantPath = PathRules.VariantPaths.Any(v => v.Path == cfg.VariantPath) ? cfg.VariantPath : 1;
         Services.Framework.Update += Steer;
+        if (board != null) { onwardSince = Pause.Now; Services.Framework.Update += Attend; }
         try
         {
             if (from >= 0) CarryOnAt(from);
@@ -48,6 +50,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         finally
         {
             Services.Framework.Update -= Steer;
+            Services.Framework.Update -= Attend;
             BossModules.Restore(cfg);
             Pause.StartsStepOver = false;
         }
@@ -69,6 +72,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
                 case "Rotation": attacking = On(s); break;
                 case "BossMod": bossMod = On(s); break;
                 case "DisableBMModule": BossModules.Switch(cfg, s.Arg(0), Off(s)); break;
+                case "DutySpecificCode" when path.Territory == PathRules.MerchantsTale && s.Arg(0) == "2": stopForCombat = attacking = bossMod = true; break;
             }
         Ipc.Attacks(cfg, attacking);
         RunLog.Add($"Carrying on from step {Index + 1} at {GameUi.Position}", LogKind.Detail);
@@ -85,24 +89,45 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
     private async Task Walkthrough(int last, CancellationToken ct)
     {
         Ipc.Attacks(cfg, true);
-        while (!completed() && !over && Index <= last)
+        while (!Finished && Index <= last)
         {
             ct.ThrowIfCancellationRequested();
             try { await Step(ct); }
             catch (Resumed) { AfterPause(); }
         }
         Ipc.StopMoving();
+        if (board?.Won == false) throw new RunStopped("You were beaten on this board");
+        if (board?.Won == true) await Wait.For(() => !GameUi.IsReady("XBMResult"), 10_000, ct);
+    }
+
+    private long onwardSince;
+    private int onwardFrom;
+
+    /// <summary>On a Crucible board: answers its windows next to the route, and asks for help when nothing moves on.</summary>
+    private void Attend(Dalamud.Plugin.Services.IFramework _)
+    {
+        if (Pause.On) return;
+        board!.Tick();
+        if (GameUi.InCombat || furthest > onwardFrom) (onwardSince, onwardFrom) = (Pause.Now, furthest);
+        else if (Pause.Now - onwardSince > 300_000 && !Finished)
+        {
+            onwardSince = Pause.Now;
+            hold("nothing has moved on for 5 minutes");
+        }
     }
 
     // Hall of the Novice exercises can end without the game announcing it.
     private bool over;
+
+    /// <summary>A Crucible board is only over once its results are done, which is after the game calls it complete.</summary>
+    private bool Finished => over || (board != null ? board.Won != null : completed());
 
     private async Task Step(CancellationToken ct)
     {
         if (mode == EntryMode.Novice && Index >= path.Steps.Count)
         {
             status("Exercise finished");
-            await Wait.For(() => completed() || !GameUi.InDuty && !GameUi.Loading, 15_000, ct);
+            await Wait.For(() => Finished || !GameUi.InDuty && !GameUi.Loading, 15_000, ct);
             over = true;
             return;
         }
@@ -112,7 +137,9 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         if (Index >= path.Steps.Count)
         {
             status("Route finished, waiting for the duty to complete");
-            if (!await Wait.For(() => completed() || GameUi.Dead, 120_000, ct)) { hold("the route ended but the duty isn't complete"); await Wait.Ticks(1, ct); }
+            // Complete, but the results never came up.
+            if (board != null && completed() && !await Wait.For(() => Finished || GameUi.Dead, 30_000, ct)) { over = true; return; }
+            if (!await Wait.For(() => Finished || GameUi.Dead, 120_000, ct)) { hold("the route ended but the duty isn't complete"); await Wait.Ticks(1, ct); }
             return;
         }
 
@@ -128,7 +155,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         if (step.Name == "Boss" && !beaten.Contains(Index)) await Gather(ct);
         if (step.HasPosition && !await MoveTo(step, ct)) return;     // died or finished on the way
         if (!beaten.Contains(Index) && !await Do(step, ct)) return;
-        if (PathRules.Again(step) && !completed())
+        if (PathRules.Again(step) && !Finished)
         {
             if (repeatingSince < 0) repeatingSince = Pause.Now;
             if (Pause.Now - repeatingSince > 300_000) hold($"step {Index + 1} ({step.Name}) keeps repeating");
@@ -156,6 +183,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
     private readonly SafeSpots safeSpots = new();
     private bool attacking = true, bossMod = true, engaging, holding;
     private long nextSteer;
+    private Vector3 headed;
 
     /// <summary>
     /// Keeps the right BossMod preset on. BossMod steers only in fights; while the route is walking it may attack but not
@@ -182,7 +210,8 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
             else
             {
                 GameUi.CancelCast();
-                if (!Ipc.Moving) Ipc.PathTo(spot);
+                if (Ipc.Moving && Vector3.Distance(spot, headed) > 2) Ipc.StopMoving();
+                if (!Ipc.Moving) Ipc.PathTo(headed = spot);
             }
             want = there && attack ? Presets.Attack : null;
         }
@@ -215,21 +244,24 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
 
     private async Task<bool> Walk(Vector3 to, float near, bool line, bool stopAtBoss, CancellationToken ct)
     {
-        var best = float.MaxValue;
+        float best = float.MaxValue, before = float.MaxValue;
         var since = Pause.Now;
         int nudges = 0;
         while (true)
         {
-            if (completed() || GameUi.Dead) { Ipc.StopMoving(); return false; }
+            if (Finished || GameUi.Dead) { Ipc.StopMoving(); return false; }
             float d = Vector3.Distance(GameUi.Position, to);
             if (d <= near) { Ipc.StopMoving(); return true; }
+            // Stepping onto a square of a board can start its fight, somewhere else, before you're in the middle of it.
+            if (board != null && before < 8 && d > 40) { Ipc.StopMoving(); return true; }
+            before = d;
 
             if (GameUi.InCombat && stopForCombat)
             {
                 // The fight has its own movement; carry on from wherever it ends.
                 Ipc.StopMoving();
                 if (stopAtBoss && d < 40) return true;
-                await Wait.For(() => !GameUi.InCombat || GameUi.Dead || completed(), 1000, ct);
+                await Wait.For(() => !GameUi.InCombat || GameUi.Dead || Finished, 1000, ct);
                 since = Pause.Now;
                 best = float.MaxValue;
                 continue;
@@ -250,7 +282,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
                     status("Stuck, so vnavmesh is working out the map again");
                     Ipc.RebuildMap();
                     await Wait.For(() => !Ipc.NavReady, 3000, ct);
-                    await Wait.For(() => Ipc.NavReady || GameUi.Dead || completed(), 600_000, ct);
+                    await Wait.For(() => Ipc.NavReady || GameUi.Dead || Finished, 600_000, ct);
                     (since, nudges) = (Pause.Now, 0);
                 }
                 else if (nudges >= 5)
@@ -285,7 +317,8 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         {
             case "wait":
                 if (stopForCombat) await OutOfCombat(ct);
-                await Wait.Ms(int.TryParse(s.Arg(0), out var ms) ? Math.Clamp(ms, 0, 120_000) : 500, ct);
+                var ms = int.TryParse(s.Arg(0), out var m) ? Math.Clamp(m, 0, 120_000) : 500;
+                if (board != null) await Wait.For(() => Finished, ms, ct); else await Wait.Ms(ms, ct);
                 if (stopForCombat) await OutOfCombat(ct);
                 break;
             case "waitfor": await WaitFor(s.Arg(0).Split(';'), ct); break;
@@ -327,9 +360,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
             case "disablebmmodule": BossModules.Switch(cfg, s.Arg(0), Off(s)); break;
             case "dutyspecificcode" when path.Territory == PathRules.Praetorium: return s.Arg(0) != "1" || await Board(ct);
             case "dutyspecificcode" when path.Territory == PathRules.MerchantsTale:
-                hold("this fight has rules AetherDuty doesn't know; do it yourself");
-                await Wait.Ticks(1, ct);
-                break;
+                return s.Arg(0) == "1" ? await StandBy(int.Parse(s.Arg(1)), ct) : await Accompany(uint.Parse(s.Arg(1)), ct);
             case "dutyspecificcode": return Services.ClientState.TerritoryType == PathRules.Xelphatol ? await Tailwind(s.Arg(0) == "1" ? 2007400u : 2007401u, ct) : await Coral(s.Arg(0), ct);
             case "selectstring": await Wait.For(() => GameUi.SelectString(int.TryParse(s.Arg(0), out var i) ? i : 0), 5000, ct); break;
             case "selectyesno": await Wait.For(() => GameUi.YesNo(!s.Arg(0).Equals("no", StringComparison.OrdinalIgnoreCase)), 5000, ct); break;
@@ -369,7 +400,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         bool ridden = false;
         await Wait.For(() =>
         {
-            if (GameUi.Dead || completed()) return true;
+            if (GameUi.Dead || Finished) return true;
             if (Pause.Now < next || Services.Condition[Dalamud.Game.ClientState.Conditions.ConditionFlag.Casting]) return false;
             next = Pause.Now + 500;
             if (GameUi.YesNo(true)) return ridden = true;
@@ -380,7 +411,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
             return false;
         }, 60_000, ct);
         if (GameUi.Dead) return false;
-        if (!ridden && !completed()) { hold("couldn't use the tailwind relic; ride it yourself"); await Wait.Ticks(1, ct); }
+        if (!ridden && !Finished) { hold("couldn't use the tailwind relic; ride it yourself"); await Wait.Ticks(1, ct); }
         await Wait.Ms(2000, ct);
         return true;
     }
@@ -396,7 +427,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         long next = 0;
         bool inside = await Wait.For(() =>
         {
-            if (InArmor || GameUi.Dead || completed()) return true;
+            if (InArmor || GameUi.Dead || Finished) return true;
             if (Pause.Now < next || !GameUi.Ready || GameUi.Find(MagitekArmor) is not { IsTargetable: true } o) return false;
             next = Pause.Now + 1000;
             if (Vector3.Distance(o.Position, GameUi.Position) > 4) { if (!Ipc.Moving) Ipc.PathTo(o.Position); return false; }
@@ -425,7 +456,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         var (type, id) = PathRules.ParseAction(s)!.Value;
         const uint NotAvailable = 573;
         if (Status(type, id) == NotAvailable) { RunLog.Add($"Step {Index + 1}: that action isn't available, carrying on"); return; }
-        await Wait.For(() => GameUi.Dead || completed() || Status(type, id) == 0 && Use(type, id), 10_000, ct);
+        await Wait.For(() => GameUi.Dead || Finished || Status(type, id) == 0 && Use(type, id), 10_000, ct);
         await Wait.Ms(300, ct);
 
         static unsafe uint Status(FFXIVClientStructs.FFXIV.Client.Game.ActionType t, uint id) => FFXIVClientStructs.FFXIV.Client.Game.ActionManager.Instance()->GetActionStatus(t, id);
@@ -440,7 +471,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
     {
         // Already voted, such as after a pause.
         if (!await Wait.For(() => GameUi.IsReady("VVDVoteRoute"), 5000, ct)) return;
-        if (!await Wait.For(() => Choose(entry) || GameUi.Dead || completed(), 15_000, ct)) { hold("couldn't vote for the way; vote yourself"); await Wait.Ticks(1, ct); }
+        if (!await Wait.For(() => Choose(entry) || GameUi.Dead || Finished, 15_000, ct)) { hold("couldn't vote for the way; vote yourself"); await Wait.Ticks(1, ct); }
         await Wait.For(() => !GameUi.IsReady("VVDVoteRoute"), 60_000, ct);
 
         static unsafe bool Choose(int entry)
@@ -453,27 +484,84 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         }
     }
 
+    private const uint Bystander = 19149;
+    private static bool Hurt => Services.ObjectTable.LocalPlayer is { MaxHp: > 0 } me && me.CurrentHp < me.MaxHp * 0.75f;
+
+    private void AttackIf(bool on)
+    {
+        if (attacking == on) return;
+        attacking = on;
+        Ipc.Attacks(cfg, on);
+    }
+
+    /// <summary>Way 3: waits where you are until one of the nearest few has lost HP. Attacking is only allowed while you're hurt yourself.</summary>
+    private async Task<bool> StandBy(int nearest, CancellationToken ct)
+    {
+        bool Untouched() => Services.ObjectTable.Where(o => o.BaseId == Bystander).OrderBy(o => Vector3.Distance(o.Position, GameUi.Position)).Take(nearest)
+            .All(o => o is not ICharacter c || c.CurrentHp >= c.MaxHp);
+        bool wait = bossMod;
+        try
+        {
+            bool moved = await Wait.For(() =>
+            {
+                if (GameUi.Dead || Finished || !Untouched()) return true;
+                AttackIf(Hurt);
+                bossMod = attacking;
+                return false;
+            }, 300_000, ct);
+            if (!moved) { hold("this fight isn't going on; do it yourself"); await Wait.Ticks(1, ct); }
+        }
+        finally { bossMod = wait; }
+        return !GameUi.Dead;
+    }
+
+    /// <summary>Ways 5 and 9: stays with someone and dodges until they're gone. Attacking is only allowed while you're hurt.</summary>
+    private async Task<bool> Accompany(uint who, CancellationToken ct)
+    {
+        if (!await Wait.For(() => GameUi.Find(who) != null || GameUi.Dead || Finished, 10_000, ct)) RunLog.Add($"Step {Index + 1}: nobody to stay with, carrying on");
+        stopForCombat = false;
+        engaging = true;                                                 // BossMod may steer, also outside of combat
+        AttackIf(false);
+        try
+        {
+            bool gone = await Wait.For(() =>
+            {
+                if (GameUi.Dead || Finished || GameUi.Find(who) is not { } o) return true;
+                AttackIf(Hurt);
+                if (GameUi.InCombat) { if (Ipc.Moving) Ipc.StopMoving(); }
+                else if (GameUi.Ready && !Ipc.Moving && Vector3.Distance(o.Position, GameUi.Position) > 3) Ipc.PathTo(o.Position);
+                return false;
+            }, 300_000, ct);
+            if (!gone) { hold("this fight is taking longer than 5 minutes; do it yourself"); await Wait.Ticks(1, ct); }
+        }
+        finally { engaging = false; }
+        Ipc.StopMoving();
+        if (GameUi.Dead) return false;
+        Combat();
+        return true;
+    }
+
     private static bool Off(PathStep s) => s.Arg(1).Equals("true", StringComparison.OrdinalIgnoreCase);
 
     private static bool On(PathStep s) => s.Arg(0).Equals("on", StringComparison.OrdinalIgnoreCase);
 
-    private Task<bool> OutOfCombat(CancellationToken ct) => Wait.For(() => !GameUi.InCombat || GameUi.Dead || completed(), 600_000, ct);
+    private Task<bool> OutOfCombat(CancellationToken ct) => Wait.For(() => !GameUi.InCombat || GameUi.Dead || Finished, 600_000, ct);
 
     private async Task WaitFor(string[] a, CancellationToken ct)
     {
         switch (a[0].ToLowerInvariant())
         {
             case "combat": await Wait.For(() => GameUi.InCombat, 30_000, ct); break;
-            case "addon" when a.Length >= 2: await Wait.For(() => GameUi.IsReady(a[1]) || GameUi.Dead || completed(), 60_000, ct); break;
+            case "addon" when a.Length >= 2: await Wait.For(() => GameUi.IsReady(a[1]) || GameUi.Dead || Finished, 60_000, ct); break;
             case var t when int.TryParse(t, out var ms): await Wait.Ms(Math.Clamp(ms, 0, 120_000), ct); break;
             case var t when a.Length == 2 && PathFile.ParsePoint(t) is { } to:
                 float near = float.Parse(a[1], System.Globalization.CultureInfo.InvariantCulture);
-                await Wait.For(() => Vector3.Distance(GameUi.Position, to) <= near || GameUi.Dead || completed(), 60_000, ct);
+                await Wait.For(() => Vector3.Distance(GameUi.Position, to) <= near || GameUi.Dead || Finished, 60_000, ct);
                 break;
             case "ooc": await Wait.For(() => GameUi.InCombat, 500, ct); await OutOfCombat(ct); break;
             case "isready" or "ready":
                 await Wait.For(() => !GameUi.Ready, 500, ct);
-                await Wait.For(() => { GameUi.ClickTalk(); return GameUi.Ready || GameUi.Dead || completed(); }, 300_000, ct);
+                await Wait.For(() => { GameUi.ClickTalk(); return GameUi.Ready || GameUi.Dead || Finished; }, 300_000, ct);
                 break;
             case "isoccupied" or "isocupied": await Wait.For(() => GameUi.Occupied, 30_000, ct); break;
             case "conditionflag" when a.Length >= 3 && Enum.TryParse<ConditionFlag>(a[1], out var f):
@@ -488,9 +576,9 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         Combat();
         engaging = true;
         // Nothing to fight after a while: the boss is already dead (a retry after a death) or never pulled.
-        if (!await Wait.For(() => GameUi.InCombat || completed() || GameUi.Dead || Engage(s.Position, 35), 10_000, ct) && !GameUi.InCombat)
+        if (!await Wait.For(() => GameUi.InCombat || Finished || GameUi.Dead || Engage(s.Position, 35), 10_000, ct) && !GameUi.InCombat)
             RunLog.Add($"No boss found at step {Index + 1}, carrying on");
-        await Wait.For(() => GameUi.InCombat || completed() || GameUi.Dead, 15_000, ct);
+        await Wait.For(() => GameUi.InCombat || Finished || GameUi.Dead, 15_000, ct);
         engaging = false;                                                // from here being in combat is enough
         while (true)
         {
@@ -500,7 +588,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
             if (!GameUi.InCombat) break;
         }
         beaten.Add(Index);
-        if (cfg.LootCoffers)
+        if (cfg.LootCoffers && board == null)
             for (int i = 0; i < 4 && await Wait.For(() => NearbyCoffer(40) != null, 2500, ct); i++)
                 await Open(NearbyCoffer(40)!, ct);
         return true;
@@ -511,7 +599,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
     {
         if (!cfg.WaitForParty || Party.Size < 2 || GameUi.InCombat || Party.Together(30)) return;
         status("Waiting for your party before the boss");
-        if (!await Wait.For(() => Party.Together(30) || GameUi.InCombat || GameUi.Dead || completed(), 60_000, ct)) RunLog.Add("Not everyone came, carrying on");
+        if (!await Wait.For(() => Party.Together(30) || GameUi.InCombat || GameUi.Dead || Finished, 60_000, ct)) RunLog.Add("Not everyone came, carrying on");
     }
 
     private static bool Engage(Vector3 at, float range)
@@ -528,7 +616,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
     private async Task KillInRange(Vector3 at, float range, CancellationToken ct)
     {
         var end = Pause.Now + 300_000;
-        while (Pause.Now < end && !GameUi.Dead && !completed())
+        while (Pause.Now < end && !GameUi.Dead && !Finished)
         {
             var e = Enemies(at, range).FirstOrDefault();
             if (e == null) { if (!GameUi.InCombat) break; await Wait.Ms(250, ct); continue; }
@@ -606,18 +694,26 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         Ipc.StopMoving();
         if (++Deaths > 3) throw new RunStopped("Died more than three times in one run");
         status($"You died ({Deaths}/3), waiting to get back up");
+        if (board != null)
+        {
+            // Nobody raises you here: the results come up, or the game puts you out.
+            await Wait.For(() => !GameUi.Dead || Finished || !GameUi.InDuty, 120_000, ct);
+            if (!Finished && (GameUi.Dead || !GameUi.InDuty)) throw new RunStopped("You were beaten on this board");
+            engaging = holding = false;
+            return;
+        }
         // Duty Support restarts the fight by itself; alone, the game asks whether to go back to the start.
         // With other players, someone may raise you, and going back would lock you out of the fight.
         bool others = mode is EntryMode.DutyFinder || Party.Size > 1 && mode is EntryMode.Unsynced or EntryMode.Variant;
-        if (!await Wait.For(() => !GameUi.Dead || completed() || GameUi.OfferedRaise, others ? 60_000 : 8000, ct) || GameUi.OfferedRaise)
+        if (!await Wait.For(() => !GameUi.Dead || Finished || GameUi.OfferedRaise, others ? 60_000 : 8000, ct) || GameUi.OfferedRaise)
         {
             await Wait.Ms(1500, ct);                                     // a raise replaces the question about going back
-            await Wait.Must(() => !GameUi.Dead || completed() || (GameUi.YesNo(true) && false), 180_000, "Died and wasn't revived", ct);
+            await Wait.Must(() => !GameUi.Dead || Finished || (GameUi.YesNo(true) && false), 180_000, "Died and wasn't revived", ct);
         }
-        await Wait.Must(() => GameUi.Ready || completed(), 60_000, "Couldn't move after being revived", ct);
+        await Wait.Must(() => GameUi.Ready || Finished, 60_000, "Couldn't move after being revived", ct);
         engaging = holding = false;
         safeSpots.Reset();
-        if (completed()) return;
+        if (Finished) return;
         if (beaten.Count > 0) await TakeShortcut(ct);
         CarryOnAt(ResumeAt(path.Steps, GameUi.Position, furthest, Skip));
     }
@@ -637,11 +733,11 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         status("Taking the shortcut back");
         var from = GameUi.Position;
         var end = Pause.Now + 60_000;
-        while (Pause.Now < end && !GameUi.Dead && !completed())
+        while (Pause.Now < end && !GameUi.Dead && !Finished)
         {
             if (GameUi.Loading || Vector3.Distance(GameUi.Position, from) > 80)
             {
-                await Wait.Must(() => GameUi.Ready || completed(), 60_000, "Couldn't move after taking the shortcut", ct);
+                await Wait.Must(() => GameUi.Ready || Finished, 60_000, "Couldn't move after taking the shortcut", ct);
                 await Wait.Ms(1000, ct);
                 return;
             }

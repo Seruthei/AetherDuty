@@ -219,6 +219,10 @@ public sealed class MainWindow : AppWindow
                 Widgets.Muted(Party.Size > 1 ? $"Goes in with your party of {Party.Size}." : "Goes in alone. The route decides which ending you get.");
                 if (d.Territory == PathRules.MerchantsTale) VariantOptions();
                 break;
+            case EntryMode.Crucible:
+                Widgets.Muted("Goes in with the team and the degree you last set at Lauda. Your picks for a fight are kept, and filled up with your strongest familiars.");
+                Widgets.Muted("It rests at campsites and takes rewards, but doesn't shop or use items. A suspended board is never erased.");
+                break;
             case EntryMode.Novice:
                 Widgets.Muted("A short exercise for one player. Use a playlist to do all of them in a row.");
                 break;
@@ -245,7 +249,6 @@ public sealed class MainWindow : AppWindow
         ImGui.TextUnformatted("Way through The Merchant's Tale");
         ImGui.SameLine();
         if (Widgets.Select("##way", ref at, all.Select(v => $"{v.Path}, ends at {v.Boss}").ToList(), Theme.Px(260))) Set(() => cfg.VariantPath = all[at].Path);
-        Widgets.Tip("3, 5 and 9 aren't here: their fights have rules AetherDuty doesn't know yet.");
         if (cfg.VariantPath == 13) Widgets.Muted("This way bows and says \"I am returned!\" out loud, which the dungeon asks for.");
     }
 
@@ -786,6 +789,10 @@ public sealed class MainWindow : AppWindow
         {
             form.Toggle("Desynthesize gear after each run", cfg.Desynth, v => cfg.Desynth = v, "Destroys the gear for good. Needs desynthesis unlocked and the matching crafter at level 30 or higher.");
             if (!cfg.Desynth) return;
+            form.Toggle("Weapons and shields", cfg.DesynthWeapons, v => cfg.DesynthWeapons = v, sub: true);
+            form.Toggle("Armor", cfg.DesynthArmor, v => cfg.DesynthArmor = v, sub: true);
+            form.Toggle("Accessories", cfg.DesynthAccessories, v => cfg.DesynthAccessories = v, sub: true);
+            if (!cfg.DesynthWeapons && !cfg.DesynthArmor && !cfg.DesynthAccessories) form.Note("Nothing is picked, so nothing is desynthesized.", Theme.Amber);
             form.Toggle("Only items that give experience", cfg.DesynthOnlyForExp, v => cfg.DesynthOnlyForExp = v, sub: true);
             if (cfg.DesynthOnlyForExp)
                 form.Slider("XP range above item level", cfg.DesynthExpRange, v => cfg.DesynthExpRange = v, 0, 100,

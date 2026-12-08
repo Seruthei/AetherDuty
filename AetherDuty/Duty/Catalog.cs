@@ -150,6 +150,7 @@ public sealed class Catalog(Configuration cfg)
         if (d.InDutyFinder) yield return EntryMode.DutyFinder;
         if (d.Variant) yield return EntryMode.Variant;
         if (d.Exercise is >= 1 and <= 19) yield return EntryMode.Novice;
+        if (d.Kind == DutyKind.Crucible && Crucible.Board(d.Id) > 0) yield return EntryMode.Crucible;
     }
 
     public static string Label(EntryMode m) => m switch { EntryMode.DutySupport => "Duty Support", EntryMode.DutyFinder => "Duty Finder", EntryMode.Novice => "Hall of the Novice", _ => m.ToString() };
@@ -268,6 +269,7 @@ public sealed class Catalog(Configuration cfg)
         if (!Services.PlayerState.IsLoaded || Services.PlayerState.ClassJob.ValueNullable is not { } job) return No("Not logged in", "Log in to a character first.");
         if (job.Role == 0) return No("Combat job", "Switch to a combat job.");
         if (!Unlocked(d)) return No("Not unlocked", "This character hasn't unlocked it.");
+        if (d.Kind == DutyKind.Crucible && job.RowId != Crucible.Beastmaster) return No("Beastmaster only", "Switch to Beastmaster for this.");
         int level = Services.PlayerState.Level;
         if (level < d.Level) return No($"Needs level {d.Level}", $"Your current job is level {level}; this needs {d.Level}.");
         var routes = Options(d, OnTank);
@@ -282,6 +284,8 @@ public sealed class Catalog(Configuration cfg)
 
         // Limited jobs can only go in unsynced.
         bool support = d.DutySupport && !job.IsLimitedJob, geared = itemLevel >= d.ItemLevel;
+        if (d.Kind == DutyKind.Crucible && geared) return new Fit(EntryMode.Crucible, "", "");
+        if (d.Kind == DutyKind.Crucible) return No($"Needs item level {d.ItemLevel}", $"Your gear averages item level {itemLevel}; this needs {d.ItemLevel}.");
         if (support && geared) return new Fit(EntryMode.DutySupport, "", "");
         if (d.AllowsUnsynced && level >= d.Level + SoloLevels) return new Fit(EntryMode.Unsynced, "", "");
         if (d.Variant && !job.IsLimitedJob && geared) return new Fit(EntryMode.Variant, "", "");
