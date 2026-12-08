@@ -21,7 +21,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
     private readonly PathFile path = route.File;
     private bool stopForCombat = true;
     private readonly HashSet<int> beaten = [];
-    private readonly CrucibleBoard? board = Crucible.IsBoard(route.File.Territory) ? new(completed, hold) : null;
+    private readonly CrucibleBoard? board = Crucible.IsBoard(route.File.Territory) ? new(cfg, completed, hold) : null;
     private int furthest, logged = -1;
     private bool rebuilt;
     private long repeatingSince = -1;

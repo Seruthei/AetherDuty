@@ -20,6 +20,21 @@ public sealed class Protection(Configuration cfg, LootTables loot)
     {
         held = Inventory.Counts();
         table = [];
+        bought = [];
+    }
+
+    private HashSet<uint> bought = [];
+
+    /// <summary>Whatever there's more of than before was bought, so it stays, and doesn't count as loot.</summary>
+    public void Bought(Dictionary<uint, int> before)
+    {
+        foreach (var (id, n) in Inventory.Counts())
+        {
+            int more = n - before.GetValueOrDefault(id);
+            if (more <= 0) continue;
+            bought.Add(id);
+            held[id] = held.GetValueOrDefault(id) + more;
+        }
     }
 
     /// <summary>Drops from this duty may go too. Playlists and leveling add one after the other.</summary>
@@ -29,6 +44,7 @@ public sealed class Protection(Configuration cfg, LootTables loot)
     public string? WhyKept(uint id)
     {
         if (cfg.IsKept(id)) return "on your keep list";
+        if (bought.Contains(id)) return "you bought one";
         if (Services.Data.GetExcelSheet<Item>().GetRowOrDefault(id) is not { } item || item.EquipSlotCategory.RowId == 0) return "not gear";
         if (Inventory.GearsetItems() is not { } sets) return "gear sets couldn't be read";
         if (sets.Contains(id)) return "in a gear set";
@@ -87,6 +103,7 @@ public sealed class Protection(Configuration cfg, LootTables loot)
     {
         if (!cfg.Discard || !cfg.DiscardItems.Contains(id)) return "not on your discard list";
         if (cfg.IsKept(id)) return "on your keep list";
+        if (bought.Contains(id)) return "you bought some";
         if (Services.Data.GetExcelSheet<Item>().GetRowOrDefault(id) is not { IsIndisposable: false }) return "can't be discarded";
         // Only whole stacks can go, so one that also holds some you had before stays.
         return cfg.OnlyThisDutysLoot && stack > added ? "you had some before" : null;

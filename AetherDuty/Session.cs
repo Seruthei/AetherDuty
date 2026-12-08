@@ -112,7 +112,7 @@ public sealed class Session : IDisposable
         if (Reached() is { } done) p.Add(done + ". Change that under Goals & stopping to go on");
         if (cfg.TurnIn && TurnIn.Problem() is { } t) p.Add(t);
         if (Upkeep.Problem(cfg) is { } u) p.Add(u);
-        foreach (var problem in new[] { Retainers.Problem(cfg), OtherCharacters.Problem(cfg), Storage.Problem(cfg), Cards.Problem(cfg) }) if (problem != null) p.Add(problem);
+        foreach (var problem in new[] { Retainers.Problem(cfg), Shopping.Problem(cfg), OtherCharacters.Problem(cfg), Storage.Problem(cfg), Cards.Problem(cfg) }) if (problem != null) p.Add(problem);
         if (cfg.StopWhenStored && !Ipc.GlamourLogInstalled) p.Add("Stopping when everything is stored needs the GlamourLog plugin");
         if (cfg.WaitAt != WaitPlace.Nowhere && !Ipc.LifestreamInstalled) p.Add("Waiting at an inn, house or barracks needs the Lifestream plugin");
         else if (cfg.WaitAt == WaitPlace.Barracks && !Squadron.HasBarracks) p.Add("Waiting at the barracks needs a Grand Company");
@@ -249,6 +249,7 @@ public sealed class Session : IDisposable
         protection.Start();
         roller.Start();
         Retainers.Start();
+        Shopping.Start();
         OtherCharacters.Start(cfg);
         Storage.Start();
         Cards.Start();
@@ -297,6 +298,7 @@ public sealed class Session : IDisposable
         Ipc.ReleaseAttacks();
         BossModules.Restore(cfg);
         Retainers.LetGo();
+        Shopping.LetGo();
         OtherCharacters.LetGo();
         if (Services.Framework.IsInFrameworkUpdateThread && GameUi.InDuty) Chat.ExecuteCommand("/automove off");
     }
@@ -405,6 +407,7 @@ public sealed class Session : IDisposable
 
                 Current = d;
                 if (RunsDone > 0) await Commands(cfg.CommandsBetween, ct);
+                await Shopping.Run(cfg, RunsDone, protection, s => Status = s, ct);
                 await Retainers.Run(cfg, s => Status = s, ct);
                 await OtherCharacters.Run(cfg, s => Status = s, ct);
                 Goals.Tick(force: true, counting: false);

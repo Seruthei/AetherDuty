@@ -153,6 +153,15 @@ internal static class Ipc
 
     // ---------------- Lifestream ----------------
 
+    public static bool KnightshopperInstalled => Services.PluginInterface.GetIpcSubscriber<int, (int, Guid, string)>("Knightshopper.Purchase.Start").HasFunction;
+    /// <summary>Result 0 means it started, and comes with the order to ask about. -1 when it couldn't be asked.</summary>
+    public static (int Result, Guid Order, string Message) ShopStart(int currency) =>
+        Try("Knightshopper start", () => Services.PluginInterface.GetIpcSubscriber<int, (int, Guid, string)>("Knightshopper.Purchase.Start").InvokeFunc(currency), (-1, Guid.Empty, ""));
+    public static int ShopState(Guid order) =>
+        Try("Knightshopper status", () => Services.PluginInterface.GetIpcSubscriber<Guid, (int, int, int, uint, string)>("Knightshopper.Purchase.GetStatus").InvokeFunc(order).Item1);
+    public static void ShopCancel(Guid order) =>
+        Try("Knightshopper cancel", () => Services.PluginInterface.GetIpcSubscriber<Guid, bool>("Knightshopper.Purchase.Cancel").InvokeFunc(order));
+
     public static bool LifestreamInstalled => Services.PluginInterface.GetIpcSubscriber<bool>("Lifestream.IsBusy").HasFunction;
     public static bool LifestreamBusy => Ask("Lifestream.IsBusy");
     public static void LifestreamAbort() => Do("Lifestream.Abort");

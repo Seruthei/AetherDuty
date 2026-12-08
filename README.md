@@ -19,6 +19,7 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
   - AutoRetainer: looks after your retainers and other characters
   - Gearsetter: knows which gear is an upgrade, so it can be kept
   - GlamourLog: stores gear in the glamour dresser
+  - Knightshopper: buys what's on your list there between runs
 
 ## Install
 
@@ -36,7 +37,9 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
 - **Running:** one duty, a playlist, or leveling that picks the highest dungeon for your job.
 - **Finding a duty:** filter by type, difficulty, way in and expansion.
 - **Ways in:** Duty Support, Trust, Squadron, unsynced, variant dungeons, Hall of the Novice, Beastmaster's Crucible and the
-  Duty Finder. The Crucible uses the team you set up in the game, and doesn't shop or use items. The Duty Finder can match you with other players, who may notice automated play.
+  Duty Finder. The Duty Finder can match you with other players, who may notice automated play.
+- **The Crucible:** choose the degree and the team, or leave both as you set them in the game. It picks who fights, rests, shops
+  with the board's tokens and uses items. It never erases a suspended board.
 - **Pausing:** take over whenever you like. Resume carries on from where you're standing. If it gets stuck, it pauses and
   says why.
 - **Loot:** drops for each boss and coffer, with chances where they're known. Keep an item, or stop after a number of them.
@@ -47,6 +50,8 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
 - **Storing gear:** in the armoire or the glamour dresser. GlamourLog chooses what goes in the dresser, so your keep list doesn't
   apply there.
 - **Retainers and other characters:** lets AutoRetainer look after them between runs, then carries on.
+- **Shopping:** lets Knightshopper buy what's on your list every few runs. What it buys isn't desynthesized, turned in or discarded
+  for the rest of those runs.
 - **Waiting:** at an inn, a house or your squadron's barracks.
 - **Route builder:** records a route while you play a duty yourself. Edit it, try it out, or share it.
 - **Stopping:** after a number of runs, at a loot goal, level or item level, when rested EXP or bag space runs out, or once you have

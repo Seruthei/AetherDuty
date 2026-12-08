@@ -5,6 +5,8 @@ using Dalamud.Configuration;
 namespace AetherDuty;
 
 /// <summary>How to get into a duty. Saved as numbers, so new ones go at the end.</summary>
+/// <summary>Who goes to the Crucible: the team set in the game, that one filled up, or only the picked familiars.</summary>
+public enum CrucibleTeam { AsSet, Fill, Picks }
 public enum EntryMode { DutySupport, Unsynced, Trust, Squadron, DutyFinder, Variant, Novice, Crucible }
 public enum GoalCount { ObtainedThisSession, HeldInTotal }
 public enum PlayMode { OneDuty, Playlist, Leveling }
@@ -70,6 +72,13 @@ public sealed class Configuration : IPluginConfiguration
     public int QueueMinutes { get; set; } = 60;
     /// <summary>Which way to take through The Merchant's Tale.</summary>
     public int VariantPath { get; set; } = 1;
+    /// <summary>The Crucible's degree: 0 for standard, 1 to 3, or -1 for what was last set in the game.</summary>
+    public int CrucibleDegree { get; set; } = -1;
+    public CrucibleTeam CrucibleTeam { get; set; } = CrucibleTeam.AsSet;
+    /// <summary>The familiars to take, by their number in the bestiary.</summary>
+    public HashSet<uint> CrucibleFamiliars { get; set; } = new();
+    public bool CrucibleShop { get; set; } = true;
+    public bool CrucibleItems { get; set; } = true;
     /// <summary>BossMod fights switched off by a route and not back on yet.</summary>
     public HashSet<string> ModulesOff { get; set; } = new();
     /// <summary>The small window shown while a run is going.</summary>
@@ -91,6 +100,11 @@ public sealed class Configuration : IPluginConfiguration
     public int WaitBetween { get; set; }
     /// <summary>Where to be between runs.</summary>
     public WaitPlace WaitAt { get; set; } = WaitPlace.Nowhere;
+    /// <summary>Let Knightshopper buy what's on your list there.</summary>
+    public bool Shop { get; set; }
+    /// <summary>Knightshopper's number for the currency. 7 is tomestones.</summary>
+    public int ShopCurrency { get; set; } = 7;
+    public int ShopEvery { get; set; } = 10;
     /// <summary>Let AutoRetainer send retainers out again when they're back.</summary>
     public bool Retainers { get; set; }
     /// <summary>Let AutoRetainer log in to your other characters every so many minutes, then come back.</summary>

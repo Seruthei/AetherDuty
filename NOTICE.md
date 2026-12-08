@@ -10,7 +10,8 @@ Source: https://github.com/erdelf/AutoDuty
 
 The signature used to find the game's function for entering Hall of the Novice in `AetherDuty/Duty/Entrance.cs` was also found
 through AutoDuty. So was what the windows of the Crucible of the Unbroken expect (`AetherDuty/Duty/Crucible.cs`), and how three fights in
-The Merchant's Tale go (`AetherDuty/Duty/PathRunner.cs`).
+The Merchant's Tale go (`AetherDuty/Duty/PathRunner.cs`). The signature for using items in the Crucible (`AetherDuty/Duty/CrucibleItems.cs`)
+and how to ask Knightshopper to buy something (`AetherDuty/Game/Ipc.cs`) were found through it too.
 
 ## BossMod
 

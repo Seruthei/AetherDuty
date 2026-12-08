@@ -28,7 +28,7 @@ internal static class Entrance
                 case EntryMode.Squadron: await Squadron.Register(d, cfg, status, ct); break;
                 case EntryMode.Variant: await RegisterVariant(d, ct); break;
                 case EntryMode.Novice: await RegisterExercise(d, ct); break;
-                case EntryMode.Crucible: await Crucible.Register(d, status, ct); break;
+                case EntryMode.Crucible: await Crucible.Register(d, cfg, status, ct); break;
                 default: await RegisterInFinder(d, mode == EntryMode.Unsynced, status, ct); break;
             }
             await Accept(d, mode, cfg, status, ct);

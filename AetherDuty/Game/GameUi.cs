@@ -96,6 +96,36 @@ internal static unsafe class GameUi
         return true;
     }
 
+    /// <summary>Sends a window an event one of its visible parts is waiting for. False when none is.</summary>
+    public static bool Press(string window, AtkEventType type, uint param)
+    {
+        if (!IsReady(window)) return false;
+        var a = Get(window);
+        var e = Listening(&a->UldManager, type, param, 0);
+        if (e == null) return false;
+        var data = new AtkEventData();
+        a->ReceiveEvent(type, (int)param, e, &data);
+        return true;
+    }
+
+    private static AtkEvent* Listening(AtkUldManager* uld, AtkEventType type, uint param, int depth)
+    {
+        if (depth > 6) return null;
+        for (var i = 0; i < uld->NodeListCount; i++)
+        {
+            var node = uld->NodeList[i];
+            if (node == null || !node->IsVisible()) continue;
+            for (var e = node->AtkEventManager.Event; e != null; e = e->NextEvent)
+                if (e->State.EventType == type && e->Param == param) return e;
+            if ((ushort)node->Type < 1000) continue;
+            var c = ((AtkComponentNode*)node)->Component;
+            if (c == null) continue;
+            var found = Listening(&c->UldManager, type, param, depth + 1);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
     /// <summary>What the game is asking with yes or no, or empty.</summary>
     public static string Question() => IsReady("SelectYesno") ? new AddonMaster.SelectYesno(Get("SelectYesno")).Text : "";
 

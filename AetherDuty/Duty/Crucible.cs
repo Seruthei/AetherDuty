@@ -14,11 +14,13 @@ namespace AetherDuty.Duty;
 
 /// <summary>
 /// The Crucible of the Unbroken, Beastmaster's boards. This is the way in; CrucibleBoard answers the windows inside.
-/// The team is the one you've put together in the game. What each window expects was found through AutoDuty.
+/// The team is the one you've put together in the game unless you let AetherDuty change it. What each window expects was found through AutoDuty.
 /// </summary>
 internal static class Crucible
 {
     public const uint Beastmaster = 43;
+    /// <summary>Degrees can be chosen after this quest.</summary>
+    private const uint DegreeQuest = 71045;
     private const uint Bentbranch = 3, CentralShroud = 148, EntranceTalk = 721872;
     private const string Texts = "custom/009/CtsXbmEntrance_00976";
 
@@ -38,10 +40,12 @@ internal static class Crucible
     /// <summary>The game asks this when a new board would erase one you suspended. It's never answered with yes.</summary>
     internal static bool WouldErase(string question) => new uint[] { 9, 10 }.Select(Text).Any(t => t.Length > 0 && Squash(question).Contains(Squash(t), StringComparison.OrdinalIgnoreCase));
 
-    public static async Task Register(DutyInfo d, Action<string> status, CancellationToken ct)
+    public static async Task Register(DutyInfo d, Configuration cfg, Action<string> status, CancellationToken ct)
     {
         int board = Board(d.Id);
         if (board == 0) throw new RunStopped($"{d.Name} isn't a board AetherDuty knows");
+        if (cfg.CrucibleTeam == CrucibleTeam.Picks && cfg.CrucibleFamiliars.Count == 0) throw new RunStopped("Pick at least one familiar for the Crucible first");
+        if (cfg.CrucibleDegree > 0 && !DegreesUnlocked) throw new RunStopped($"The Crucible's degrees need the quest \"{Services.Data.GetExcelSheet<Quest>().GetRowOrDefault(DegreeQuest)?.Name.ExtractText().Trim()}\"");
         if (Services.ClientState.TerritoryType != CentralShroud)
         {
             if (!Travel.CanTeleport(Bentbranch)) throw new RunStopped("Getting to the Crucible needs the aetheryte at Bentbranch Meadows");
@@ -72,7 +76,17 @@ internal static class Crucible
         }, 90_000, $"Couldn't open {d.Name} at Lauda. Check that it's unlocked", ct);
 
         await Wait.Ms(700, ct);
+        if (cfg.CrucibleTeam != CrucibleTeam.AsSet)
+        {
+            status("Putting your Crucible team together");
+            await Assemble(TeamSize(d.Id), cfg.CrucibleTeam == CrucibleTeam.Picks ? cfg.CrucibleFamiliars : null, ct);
+        }
         if (CrucibleBoard.Team().Count == 0) throw new RunStopped("Your Crucible team is empty. Put one together at Lauda first");
+        if (cfg.CrucibleDegree >= 0 && DegreesUnlocked)
+        {
+            GameUi.Fire("XBMStageDetailList", 2, cfg.CrucibleDegree);
+            await Wait.Ms(700, ct);
+        }
         GameUi.Fire("XBMStageDetailList", 8);
         // With a team that isn't full, it asks whether you're sure.
         await Wait.For(() =>
@@ -85,6 +99,99 @@ internal static class Crucible
         }, 8000, ct);
     }
 
+    private static bool DegreesUnlocked => FFXIVClientStructs.FFXIV.Client.Game.QuestManager.IsQuestComplete(DegreeQuest);
+
+    /// <summary>How many familiars a board takes.</summary>
+    internal static int TeamSize(uint duty)
+    {
+        foreach (var row in Services.Data.GetExcelSheet<RawRow>(null, "XBMContent"))
+            if (Convert.ToUInt32(row.ReadColumn(0)) == duty) return Convert.ToInt32(row.ReadColumn(1));
+        return 10;
+    }
+
+    private static List<(uint Number, string Name)>? everyone;
+    /// <summary>Every familiar there is, by its number in the bestiary.</summary>
+    public static List<(uint Number, string Name)> Everyone
+    {
+        get
+        {
+            if (everyone != null) return everyone;
+            var pets = Services.Data.GetExcelSheet<Pet>();
+            everyone = [];
+            foreach (var row in Services.Data.GetExcelSheet<RawRow>(null, "XBMPet"))
+                if (row.RowId > 0 && pets.GetRowOrDefault(Convert.ToUInt32(row.ReadColumn(0)))?.Name.ExtractText() is { Length: > 0 } n) everyone.Add((row.RowId, char.ToUpper(n[0]) + n[1..]));
+            return everyone;
+        }
+    }
+
+    /// <summary>Changes the team in the game. Nobody is added twice, and every change is checked before the next.</summary>
+    /// <param name="only">Take exactly these, as far as they fit. Null keeps the team and fills it with anyone you've caught.</param>
+    private static async Task Assemble(int size, HashSet<uint>? only, CancellationToken ct)
+    {
+        const string party = "XBMPetParty", book = "XBMMonsterNotebook", filter = "XBMMonsterNotebookFilterSetting";
+        if (CrucibleBoard.Team().Exists(f => f.Number == 0)) throw new RunStopped("Couldn't tell who is in your Crucible team. Set the team to \"As set in the game\" and put it together at Lauda");
+        while (only != null && CrucibleBoard.Team() is var team && team.Find(f => !only.Contains(f.Number)) is { } out_)
+        {
+            GameUi.Fire(party, 2, out_.Index);
+            bool gone = await Wait.For(() => GameUi.IsReady("ContextMenu"), 2000, ct);
+            if (gone)
+            {
+                await Wait.Ms(200, ct);
+                GameUi.Fire("ContextMenu", 0, 0, 0);
+                gone = await Wait.For(() => CrucibleBoard.Team().Count < team.Count, 3000, ct);
+            }
+            if (!gone) throw new RunStopped($"Couldn't take {out_.Name} out of your Crucible team");
+            RunLog.Add($"Crucible: took {out_.Name} out of the team", LogKind.Detail);
+            await Wait.Ms(300, ct);
+        }
+        bool Wanted(uint number) => (only == null || only.Contains(number)) && !CrucibleBoard.Team().Exists(f => f.Number == number);
+        bool Done() => CrucibleBoard.Team().Count >= size || !Everyone.Exists(e => Wanted(e.Number));
+        if (Done()) return;
+
+        if (!GameUi.IsReady(book)) GameUi.Fire(party, 5);
+        await Wait.Must(() => GameUi.IsReady(book), 5000, "Couldn't open the bestiary", ct);
+        await Wait.Ms(700, ct);
+        if (Bestiary().Filtered)
+        {
+            GameUi.Fire(book, 2);
+            await Wait.Must(() => GameUi.IsReady(filter), 3000, "Couldn't clear the bestiary's filter", ct);
+            await Wait.Ms(300, ct);
+            GameUi.Fire(filter, 0u, "", 0u, 0u, 0u);
+            await Wait.Must(() => !Bestiary().Filtered, 3000, "Couldn't clear the bestiary's filter", ct);
+            await Wait.Ms(500, ct);
+        }
+        int refused = 0;
+        for (uint left = Bestiary().Pages; left > 0 && !Done() && refused < 3; left--)
+        {
+            foreach (var (slot, number) in Bestiary().Caught)
+            {
+                if (!Wanted(number) || CrucibleBoard.Team() is var team && team.Count >= size) continue;
+                var name = Everyone.Find(e => e.Number == number).Name;
+                GameUi.Fire(book, 5, slot);
+                GameUi.Press(book, FFXIVClientStructs.FFXIV.Component.GUI.AtkEventType.MouseDown, (uint)(4 + slot));
+                bool added = await Wait.For(() => CrucibleBoard.Team().Exists(f => f.Number == number), 2000, ct);
+                RunLog.Add(added ? $"Crucible: {name} joins the team" : $"Crucible: couldn't add {name} to the team", added ? LogKind.Detail : LogKind.Warning);
+                if (!added && ++refused >= 3) break;
+                await Wait.Ms(300, ct);
+            }
+            uint page = Bestiary().Page, pages = Bestiary().Pages;
+            if (pages < 2 || left == 1 || Done()) break;
+            GameUi.Fire(book, 3, (page + 1) % pages);
+            if (!await Wait.For(() => Bestiary().Page != page, 3000, ct)) break;
+            await Wait.Ms(400, ct);
+        }
+        GameUi.Fire(book, 0);
+        await Wait.For(() => !GameUi.IsReady(book), 3000, ct);
+        await Wait.Ms(300, ct);
+    }
+
+    private static unsafe (uint Page, uint Pages, bool Filtered, List<(int Slot, uint Number)> Caught) Bestiary()
+    {
+        if (!GameUi.IsReady("XBMMonsterNotebook")) return (0, 0, false, []);
+        var w = new ReaderXBMMonsterNotebook(GameUi.Get("XBMMonsterNotebook"));
+        return (w.CurrentPage, w.PageCount, w.Filtered, w.CurrentPageEntries.Select((e, i) => (Slot: i, e.Number, e.Caught)).Where(e => e.Number != 0 && e.Caught).Select(e => (e.Slot, e.Number)).ToList());
+    }
+
     private static void Refuse()
     {
         bool erase = WouldErase(GameUi.Question());
@@ -95,22 +202,28 @@ internal static class Crucible
     }
 }
 
-/// <summary>Answers the windows of a board: who fights, who rests, what to take. It never shops or uses items.</summary>
-internal sealed class CrucibleBoard(Func<bool> completed, Action<string> hold)
+/// <summary>Answers the windows of a board: who fights, who rests, what to take and buy.</summary>
+internal sealed class CrucibleBoard(Configuration cfg, Func<bool> completed, Action<string> hold)
 {
-    private const int MostItems = 10, RestButton = 21, LeaveShop = 40, ContinueButton = 61;
+    private const int RestButton = 21, LeaveShop = 40, ContinueButton = 61;
 
     private readonly HashSet<int> tried = [];
     private List<int>? resting;
     private string window = "";
     private long next, acted = -10_000, resultSince = -1;
     private int answers;
+    private readonly CrucibleItems items = new();
+    private uint feed;
+    private long fedAt = -60_000;
 
     /// <summary>The results came up. Null until then.</summary>
     public bool? Won { get; private set; }
 
     public sealed record Familiar(int Index, string Name, int Rank, uint Hp, uint MaxHp, bool Picked)
     {
+        /// <summary>In the bestiary. 0 when it can't be told.</summary>
+        public uint Number { get; init; }
+        public bool Hungry { get; init; } = true;
         public bool Alive => MaxHp == 0 || Hp > 0;
         public float Health => MaxHp == 0 ? 1 : (float)Hp / MaxHp;
     }
@@ -136,8 +249,10 @@ internal sealed class CrucibleBoard(Func<bool> completed, Action<string> hold)
             return;
         }
         bool party = GameUi.IsReady("XBMPetParty");
+        if (party && Team() is { Count: > 0 } team) seen = team;
         var now = GameUi.IsReady("XBMResult") ? "result"
             : party && GameUi.IsReady("XBMStageDetailList") ? "fight"
+            : party && feed != 0 && Pause.Now - fedAt < 20_000 ? "feed"
             : GameUi.IsReady("XBMContentsItemShop") ? "shop"
             : GameUi.IsReady("XBMContentsTreasure") ? "treasure"
             : GameUi.IsReady("XBMContentsBooty") ? "booty"
@@ -145,8 +260,11 @@ internal sealed class CrucibleBoard(Func<bool> completed, Action<string> hold)
         if (now != window)
         {
             // A new window gets a moment to fill in.
+            // Feeding is an errand in between: what was tried in the shop still counts after it.
+            if (window == "feed") feed = 0;
+            else if (now != "feed") tried.Clear();
             (window, resting, answers) = (now, null, 0);
-            tried.Clear();
+            fed.Clear();
             if (now.Length > 0) next = Pause.Now + 700;
             return;
         }
@@ -154,7 +272,9 @@ internal sealed class CrucibleBoard(Func<bool> completed, Action<string> hold)
         {
             case "result": Result(); break;
             case "fight": Fight(); break;
-            case "shop": if (GameUi.Click("XBMContentsItemShop", LeaveShop)) Did("Leaving the shop", 1500); break;
+            case "": if (cfg.CrucibleItems) items.Tick(); break;
+            case "feed": Feed(); break;
+            case "shop": Shop(); break;
             case "treasure": Treasure(); break;
             case "booty": Booty(); break;
             case "camp": Camp(); break;
@@ -172,7 +292,7 @@ internal sealed class CrucibleBoard(Func<bool> completed, Action<string> hold)
     {
         if (!GameUi.IsReady("XBMPetParty")) return [];
         return new ReaderXBMPetParty(GameUi.Get("XBMPetParty")).TeamEntries.Where(e => e.IconId != 0)
-            .Select(e => new Familiar(e.index, e.Name?.TextValue ?? "", e.Rank, e.HP, e.MaxHP, e.SelectionIndex < 3)).ToList();
+            .Select(e => new Familiar(e.index, e.Name?.TextValue ?? "", e.Rank, e.HP, e.MaxHP, e.SelectionIndex < 3) { Number = e.Number, Hungry = e.FedCurrent < e.FedMax }).ToList();
     }
 
     /// <summary>Who to click next so that three familiars that can fight are picked, or null when that's done. Keeps your own picks.</summary>
@@ -223,19 +343,63 @@ internal sealed class CrucibleBoard(Func<bool> completed, Action<string> hold)
         else if (GameUi.Click("XBMPetParty", RestButton)) Did("Resting", 3000);
     }
 
-    /// <summary>Takes the first thing that's new, as long as there's room, then leaves.</summary>
+    private readonly HashSet<int> fed = [];
+    /// <summary>The team as it last was in a window: the shop doesn't show it.</summary>
+    private List<Familiar> seen = [];
+
+    /// <summary>Feed is eaten at once, so the game asks who gets it.</summary>
+    private void Feed()
+    {
+        var eater = Team().Where(f => f.Alive && f.Hungry && !fed.Contains(f.Index) && CrucibleItems.Suits(feed, f.Number)).OrderByDescending(f => f.Rank).ThenByDescending(f => f.Hp).FirstOrDefault();
+        if (eater != null)
+        {
+            fed.Add(eater.Index);
+            fedAt = Pause.Now;
+            GameUi.Fire("XBMPetParty", 1, eater.Index);
+            Did($"Giving {CrucibleItems.Name(feed)} to {eater.Name}", 1500);
+        }
+        else if (GameUi.Click("XBMPetParty", RestButton)) Did("Nobody else can eat this", 1500);
+    }
+
+    /// <summary>Remembers feed that was just taken, so the window that comes next isn't mistaken for a campsite.</summary>
+    private void Taking(uint item)
+    {
+        answers = 0;
+        if (CrucibleItems.KindOf(item) == CrucibleItems.Kind.Feed) (feed, fedAt) = (item, Pause.Now);
+    }
+
+    private unsafe void Shop()
+    {
+        if (cfg.CrucibleShop)
+        {
+            var w = new ReaderXBMContentsItemShop(GameUi.Get("XBMContentsItemShop"));
+            var stock = w.StockEntries.Where(s => s.Listed && !s.Bought && !tried.Contains(s.purchaseIndex)).Select(s => new CrucibleItems.Offer(s.purchaseIndex, s.Item, s.Price)).ToList();
+            if (CrucibleItems.NextBuy(stock, w.Coins, w.ItemEntriesValid.Select(i => i.Id).ToList(), w.OwnedEntriesOwned.Select(g => g.Id).ToHashSet(), f => seen.Exists(t => t.Alive && t.Hungry && CrucibleItems.Suits(f, t.Number))) is { } buy)
+            {
+                tried.Add(buy.Index);
+                Taking(buy.Item);
+                GameUi.Fire("XBMContentsItemShop", 2, buy.Index);
+                Did($"Buying {CrucibleItems.Name(buy.Item)} for {buy.Price} of {w.Coins}", 1500);
+                return;
+            }
+        }
+        if (GameUi.Click("XBMContentsItemShop", LeaveShop)) Did("Leaving the shop", 1500);
+    }
+
+    /// <summary>Takes the best thing there's room for, then leaves.</summary>
     private unsafe void Treasure()
     {
         var w = new ReaderXBMContentsTreasure(GameUi.Get("XBMContentsTreasure"));
         var gear = w.OwnedEntriesOwned.Select(g => g.Id).ToHashSet();
-        if (w.ItemEntriesValid.Count() < MostItems || gear.Count < MostItems)
-            foreach (var c in w.TreasureChoices)
-            {
-                if (c.Item == 0 || c.Bought || gear.Contains(c.Item) || !tried.Add(c.treasureIndex)) continue;
-                GameUi.Fire("XBMContentsTreasure", 2, (uint)c.treasureIndex);
-                Did("Taking a treasure", 1500);
-                return;
-            }
+        var have = w.ItemEntriesValid.Select(i => i.Id).ToList();
+        foreach (var c in w.TreasureChoices.Where(c => c.Item != 0 && !c.Bought && !tried.Contains(c.treasureIndex) && CrucibleItems.Fits(c.Item, have, gear)).OrderByDescending(c => CrucibleItems.Value(c.Item, have)))
+        {
+            tried.Add(c.treasureIndex);
+            Taking(c.Item);
+            GameUi.Fire("XBMContentsTreasure", 2, (uint)c.treasureIndex);
+            Did($"Taking {CrucibleItems.Name(c.Item)}", 1500);
+            return;
+        }
         GameUi.Fire("XBMContentsTreasure", 0);
         Did("Leaving the treasure", 1500);
     }
@@ -250,14 +414,15 @@ internal sealed class CrucibleBoard(Func<bool> completed, Action<string> hold)
             return;
         }
         var gear = w.OwnedEntriesOwned.Select(g => g.Id).ToHashSet();
-        if (w.ItemEntriesValid.Count() < MostItems || gear.Count < MostItems)
-            foreach (var c in w.LootChoices)
-            {
-                if (c.Item == 0 || c.Taken || gear.Contains(c.Item) || !tried.Add(c.lootIndex)) continue;
-                GameUi.Fire("XBMContentsBooty", 4, c.lootIndex);
-                Did("Taking a reward", 1000);
-                return;
-            }
+        var have = w.ItemEntriesValid.Select(i => i.Id).ToList();
+        foreach (var c in w.LootChoices.Where(c => c.Item != 0 && !c.Taken && !tried.Contains(c.lootIndex) && CrucibleItems.Fits(c.Item, have, gear)).OrderByDescending(c => CrucibleItems.Value(c.Item, have)))
+        {
+            tried.Add(c.lootIndex);
+            Taking(c.Item);
+            GameUi.Fire("XBMContentsBooty", 4, c.lootIndex);
+            Did($"Taking {CrucibleItems.Name(c.Item)}", 1000);
+            return;
+        }
         GameUi.Fire("XBMContentsBooty", 0);
         Did("Leaving the rewards", 1500);
     }

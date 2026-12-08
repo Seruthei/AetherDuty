@@ -220,8 +220,7 @@ public sealed class MainWindow : AppWindow
                 if (d.Territory == PathRules.MerchantsTale) VariantOptions();
                 break;
             case EntryMode.Crucible:
-                Widgets.Muted("Goes in with the team and the degree you last set at Lauda. Your picks for a fight are kept, and filled up with your strongest familiars.");
-                Widgets.Muted("It rests at campsites and takes rewards, but doesn't shop or use items. A suspended board is never erased.");
+                CrucibleOptions(d);
                 break;
             case EntryMode.Novice:
                 Widgets.Muted("A short exercise for one player. Use a playlist to do all of them in a row.");
@@ -239,6 +238,42 @@ public sealed class MainWindow : AppWindow
                 ImGui.TextUnformatted("minutes");
                 break;
         }
+    }
+
+    private void CrucibleOptions(DutyInfo d)
+    {
+        float wide = Math.Min(Theme.Px(460), Widgets.CardInnerWidth - Theme.Px(80));
+        int degree = cfg.CrucibleDegree + 1;
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("Degree");
+        ImGui.SameLine(Theme.Px(80));
+        if (Widgets.Segmented("##degree", ref degree, ["As set", "Standard", "First", "Second", "Third"], wide)) Set(() => cfg.CrucibleDegree = degree - 1);
+        int team = (int)cfg.CrucibleTeam;
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("Team");
+        ImGui.SameLine(Theme.Px(80));
+        if (Widgets.Segmented("##familiars", ref team, ["As set in the game", "Fill empty places", "My picks"], wide)) Set(() => cfg.CrucibleTeam = (CrucibleTeam)team);
+        if (cfg.CrucibleTeam == CrucibleTeam.Fill) Widgets.Faint("Keeps your team and adds others you've caught until it's full.");
+        if (cfg.CrucibleTeam == CrucibleTeam.Picks)
+        {
+            Widgets.Colored("This changes the team saved in the game: everyone you haven't picked is taken out.", Theme.Amber, wrap: true);
+            float right = ImGui.GetCursorScreenPos().X + Widgets.CardInnerWidth, gap = Theme.Px(6), end = 0;
+            foreach (var (number, name) in Crucible.Everyone)
+            {
+                float w = ImGui.CalcTextSize(name).X + Theme.Px(26);
+                if (end > 0 && end + gap + w <= right) ImGui.SameLine(0, gap);
+                bool on = cfg.CrucibleFamiliars.Contains(number);
+                if (Widgets.Button($"{name}##familiar{number}", on ? ButtonKind.Good : ButtonKind.Secondary, w)) Set(() => { if (!cfg.CrucibleFamiliars.Remove(number)) cfg.CrucibleFamiliars.Add(number); });
+                end = ImGui.GetItemRectMax().X;
+            }
+            Widgets.Faint($"{cfg.CrucibleFamiliars.Count} picked; this board takes {Crucible.TeamSize(d.Id)}. Ones you haven't caught are skipped.");
+        }
+        bool shop = cfg.CrucibleShop, use = cfg.CrucibleItems;
+        if (Widgets.ToggleRow("Buy things in the board's shops", ref shop)) Set(() => cfg.CrucibleShop = shop);
+        Widgets.Tip("With the tokens from the board, never gil. A potion first, then the best gear, then more potions and feed.");
+        if (Widgets.ToggleRow("Use items", ref use)) Set(() => cfg.CrucibleItems = use);
+        Widgets.Tip("Potions when you're low, and the rest in fights that are long or have many enemies.");
+        Widgets.Muted("Your picks for a fight are kept, and filled up with your strongest familiars. A suspended board is never erased.");
     }
 
     private void VariantOptions()
@@ -761,6 +796,14 @@ public sealed class MainWindow : AppWindow
             form.Number("Minutes in between", cfg.MultiModeMinutes, v => cfg.MultiModeMinutes = v, 10, 1440, "Counted from Start, and again from each time you're back.", step: 10, sub: true);
             form.Choice("What to do there", (int)cfg.MultiModeWork, v => cfg.MultiModeWork = (MultiModeWork)v, ["Retainers", "Submersibles", "Both"], sub: true);
         });
+        form.Section("Shopping", FontAwesomeIcon.ShoppingCart, () =>
+        {
+            form.Toggle("Buy what's on my Knightshopper list", cfg.Shop, v => cfg.Shop = v,
+                        "Knightshopper is a separate plugin. Make a list for the currency there first. What it buys is never desynthesized, turned in or discarded during these runs.");
+            if (!cfg.Shop) return;
+            form.Select("Currency to spend", Math.Max(0, Array.FindIndex(Shopping.Currencies, c => c.Id == cfg.ShopCurrency)), v => cfg.ShopCurrency = Shopping.Currencies[v].Id, Shopping.Currencies.Select(c => c.Name).ToList(), sub: true);
+            form.Number("Runs in between", cfg.ShopEvery, v => cfg.ShopEvery = v, 1, 100, sub: true);
+        }, open: cfg.Shop);
         form.Section("Waiting and commands", FontAwesomeIcon.Terminal, () =>
         {
             form.Select("Where to wait between runs", (int)cfg.WaitAt, v => cfg.WaitAt = (WaitPlace)v, ["Wherever I am", "Inn room", "My house", "Shared house", "Free company house", "Apartment", "Squadron barracks"],
