@@ -122,6 +122,8 @@ internal static class Crucible
         return 10;
     }
 
+    public static uint Icon(uint number) => Services.Data.GetExcelSheet<RawRow>(null, "XBMPet").GetRowOrDefault(number) is { } row ? Convert.ToUInt32(row.ReadColumn(4)) : 0;
+
     private static List<(uint Number, string Name)>? everyone;
     /// <summary>Every familiar there is, by its number in the bestiary.</summary>
     public static List<(uint Number, string Name)> Everyone

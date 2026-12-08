@@ -67,6 +67,8 @@ internal static class Seals
     private static unsafe byte Company => PlayerState.Instance()->GrandCompany;
     public static unsafe int Held => (int)InventoryManager.Instance()->GetCompanySeals(Company);
     public static unsafe int Most => (int)InventoryManager.Instance()->GetMaxCompanySeals(Company);
+    /// <summary>Your rank is high enough to buy it.</summary>
+    public static bool Allowed(Offer o) => Rank >= o.Rank;
     private static unsafe int Rank => PlayerState.Instance()->GetGrandCompanyRank();
     public static unsafe int Count(uint item) => InventoryManager.Instance()->GetInventoryItemCount(item);
     /// <summary>What your own company sells.</summary>

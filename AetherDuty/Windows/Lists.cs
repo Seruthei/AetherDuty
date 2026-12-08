@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics;
 using AetherDuty.Cleanup;
 using AetherDuty.Duty;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
+using Dalamud.Interface.Textures;
 using Dalamud.Interface.Utility.Raii;
 
 namespace AetherDuty.Windows;
@@ -13,10 +15,70 @@ namespace AetherDuty.Windows;
 internal sealed class Lists(Configuration cfg)
 {
     private string itemSearch = "", familiarSearch = "";
+    private int itemKind;
 
     /// <summary>A button that stays in its place when it can't be used.</summary>
     private static bool Arrow(string id, FontAwesomeIcon icon, string tip, bool can, string cannot = "") =>
         Widgets.IconButton(id, icon, can || cannot.Length == 0 ? tip : cannot, can ? null : Theme.Alpha(Theme.TextFaint, 0.35f)) && can;
+
+    // ---------------- things to pick from ----------------
+
+    private static float PickerWidth => Math.Min(Widgets.CardInnerWidth, Theme.Px(680));
+
+    /// <summary>A box to scroll through. Each row gets its corner and its size. Another id starts at the top again.</summary>
+    private static void Rows<T>(string id, List<T> all, Action<T, Vector2, Vector2> row)
+    {
+        float h = ImGui.GetTextLineHeight() + Theme.Px(12);
+        using (ImRaii.PushColor(ImGuiCol.ChildBg, Theme.WindowBg))
+        using (ImRaii.PushStyle(ImGuiStyleVar.ChildRounding, Theme.ControlRounding).Push(ImGuiStyleVar.ItemSpacing, Vector2.Zero))
+        using (var child = ImRaii.Child(id, new Vector2(PickerWidth, h * Math.Min(all.Count, 9))))
+            if (child)
+                foreach (var x in all)
+                {
+                    var p = ImGui.GetCursorScreenPos();
+                    var size = new Vector2(ImGui.GetContentRegionAvail().X, h);
+                    if (ImGui.IsRectVisible(p, p + size)) row(x, p, size);
+                    ImGui.SetCursorScreenPos(p);
+                    ImGui.Dummy(size);
+                }
+        Widgets.Space(6);
+    }
+
+    private static bool Over(Vector2 p, Vector2 size) => ImGui.IsWindowHovered() && ImGui.IsMouseHoveringRect(p, p + size);
+
+    private static void Shade(Vector2 p, Vector2 size, bool hovered, bool picked)
+    {
+        if (hovered || picked) ImGui.GetWindowDrawList().AddRectFilled(p, p + size, Theme.U32(hovered ? Theme.CardHover : Theme.AccentSoft));
+    }
+
+    /// <summary>An icon and a name, and what there's room for after it.</summary>
+    private static void Label(Vector2 p, float h, float right, uint icon, string name, Vector4 color, string more = "")
+    {
+        var dl = ImGui.GetWindowDrawList();
+        float size = h - Theme.Px(6), y = p.Y + (h - ImGui.GetTextLineHeight()) / 2, x = p.X + size + Theme.Px(10);
+        var at = p + new Vector2(0, Theme.Px(3));
+        if (icon != 0 && Services.Textures.GetFromGameIcon(new GameIconLookup(icon)).GetWrapOrDefault() is { } img)
+            dl.AddImageRounded(img.Handle, at, at + new Vector2(size), Vector2.Zero, Vector2.One, Theme.U32(Theme.White), Theme.Px(4));
+        name = Widgets.Fit(name, right - x);
+        dl.AddText(new Vector2(x, y), Theme.U32(color), name);
+        x += ImGui.CalcTextSize(name).X + Theme.Px(12);
+        if (more.Length > 0 && right - x > Theme.Px(60)) dl.AddText(new Vector2(x, y), Theme.U32(Theme.TextFaint), Widgets.Fit(more.ReplaceLineEndings(" "), right - x));
+    }
+
+    /// <summary>Small buttons at the end of a row. Returns the one that was clicked, or -1, and where they start.</summary>
+    private static (int Clicked, float Left) Choices(uint id, Vector2 p, Vector2 size, params (string Text, ButtonKind On, bool Is)[] all)
+    {
+        using var _ = ImRaii.PushId((int)id);
+        float gap = Theme.Px(4), left = p.X + size.X - Theme.Px(10) - all.Sum(b => Widgets.ButtonWidth(b.Text, true)) - gap * (all.Length - 1), x = left;
+        int clicked = -1;
+        for (int i = 0; i < all.Length; i++)
+        {
+            ImGui.SetCursorScreenPos(new Vector2(x, p.Y + Theme.Px(3)));
+            if (Widgets.Button(all[i].Text, all[i].Is ? all[i].On : ButtonKind.Secondary, small: true)) clicked = i;
+            x += Widgets.ButtonWidth(all[i].Text, true) + gap;
+        }
+        return (clicked, left);
+    }
 
     // ---------------- between runs ----------------
 
@@ -77,34 +139,31 @@ internal sealed class Lists(Configuration cfg)
     // ---------------- seals and retainers ----------------
 
     private string sealSearch = "";
+    private int sealKind;
+    // As the game names them, and the number of the tab each one is.
+    private static readonly string[] SealKinds = ["Materiel", "Materials", "Weapons", "Armor"];
+    private static readonly int[] SealTabs = [2, 3, 0, 1];
 
     public bool Shopping()
     {
-        bool changed = false;
         var stock = Seals.Mine;
         if (stock.Count == 0) { Widgets.Faint("Join a Grand Company to see what it sells."); return false; }
-        bool Listed(uint id) => cfg.SealList.Exists(b => b.ItemId == id);
-        Widgets.Search("##sealitem", ref sealSearch, "Find something to buy", Theme.Px(300));
-        var q = sealSearch.Trim();
-        // Ventures are what most people want, so they're offered right away.
-        var hits = q.Length < 2 ? stock.Values.Where(o => o.Item == Seals.Venture && cfg.SealList.Count == 0).ToList()
-            : stock.Values.Where(o => o.Name.Contains(q, StringComparison.OrdinalIgnoreCase)).OrderBy(o => o.Name).Take(10).ToList();
-        foreach (var o in hits.Where(o => !Listed(o.Item)))
-            if (Widgets.Button($"{o.Name}, {o.Price:N0} seals##seal{o.Item}", ButtonKind.Ghost, small: true, icon: FontAwesomeIcon.Plus))
-            {
-                cfg.SealList.Add(new SealBuy { ItemId = o.Item, Amount = o.Item == Seals.Venture ? 500 : 1 });
-                changed = true;
-            }
-        if (q.Length >= 2 && hits.Count == 0) Widgets.Faint("Your Grand Company doesn't sell anything with that name.");
+        bool changed = Buying(stock);
+        Widgets.Space(4);
+        return Shop(stock) || changed;
+    }
 
-        if (cfg.SealList.Count == 0) { Widgets.Faint("Your list is empty, so nothing is bought."); return changed; }
+    /// <summary>What you've picked, in order.</summary>
+    private bool Buying(Dictionary<uint, Seals.Offer> stock)
+    {
+        var list = cfg.SealList;
+        if (list.Count == 0) { Widgets.Faint("Your list is empty, so nothing is bought. Click something below to add it."); return false; }
         Widgets.Faint("The first one goes first. Each is bought until you have the number next to it.");
         Action? change = null;
         using var _ = ImRaii.PushId("seals");
-        for (int i = 0; i < cfg.SealList.Count; i++)
+        for (int i = 0; i < list.Count; i++)
         {
             int at = i;
-            var list = cfg.SealList;
             var b = list[i];
             if (Arrow($"##up{i}", FontAwesomeIcon.ArrowUp, "Further up", i > 0)) change = () => (list[at - 1], list[at]) = (list[at], list[at - 1]);
             ImGui.SameLine();
@@ -112,15 +171,54 @@ internal sealed class Lists(Configuration cfg)
             ImGui.SameLine();
             if (Widgets.IconButton($"##off{i}", FontAwesomeIcon.Times, "Take it off the list")) change = () => list.RemoveAt(at);
             ImGui.SameLine();
+            float top = ImGui.GetCursorPosY();
             int amount = b.Amount;
             if (Widgets.Number($"##amount{b.ItemId}", ref amount, 1, 65_000, width: Theme.Px(130))) change = () => b.Amount = amount;
+            float middle = top + (ImGui.GetItemRectSize().Y - ImGui.GetTextLineHeight()) / 2;
             ImGui.SameLine();
+            ImGui.SetCursorPosY(middle);
             bool sold = stock.TryGetValue(b.ItemId, out var o);
             Widgets.Colored(Game.Inventory.Name(b.ItemId), sold ? Theme.Text : Theme.TextFaint);
-            Widgets.Tip(sold ? $"{o.Price:N0} seals each. You have {Seals.Count(b.ItemId):N0}." : "Your Grand Company doesn't sell this.");
+            ImGui.SameLine();
+            ImGui.SetCursorPosY(middle);
+            Widgets.Colored(!sold ? "Your Grand Company doesn't sell this" : !Seals.Allowed(o) ? "Your rank is too low for this" : $"{o.Price:N0} seals each, you have {Seals.Count(b.ItemId):N0}", sold && Seals.Allowed(o) ? Theme.TextFaint : Theme.Amber);
         }
         change?.Invoke();
-        return changed || change != null;
+        return change != null;
+    }
+
+    /// <summary>Everything your company sells. A click puts it on the list or takes it off.</summary>
+    private bool Shop(Dictionary<uint, Seals.Offer> stock)
+    {
+        Widgets.Search("##sealitem", ref sealSearch, "Search everything it sells", PickerWidth);
+        var q = sealSearch.Trim();
+        if (q.Length == 0) Widgets.Segmented("##sealkind", ref sealKind, SealKinds, PickerWidth);
+        // In the shop's own order, but ventures are what most people want.
+        var shown = stock.Values.Where(o => q.Length > 0 ? o.Name.Contains(q, StringComparison.OrdinalIgnoreCase) : o.Tab == SealTabs[sealKind]).OrderBy(o => o.Item != Seals.Venture).ToList();
+        if (shown.Count == 0) { Widgets.Faint("Your Grand Company doesn't sell anything with that name."); return false; }
+
+        bool changed = false;
+        var items = Services.Data.GetExcelSheet<Lumina.Excel.Sheets.Item>();
+        Rows($"##sealshop{(q.Length > 0 ? q : sealKind.ToString())}", shown, (o, p, size) =>
+        {
+            int at = cfg.SealList.FindIndex(b => b.ItemId == o.Item);
+            if (ImGui.InvisibleButton($"##buy{o.Item}", size))
+            {
+                if (at >= 0) cfg.SealList.RemoveAt(at);
+                else cfg.SealList.Add(new SealBuy { ItemId = o.Item, Amount = o.Item == Seals.Venture ? 500 : 1 });
+                changed = true;
+            }
+            bool hovered = ImGui.IsItemHovered(), allowed = Seals.Allowed(o);
+            Widgets.Tip(at >= 0 ? "Take it off the list" : allowed ? "Put it on the list" : "Put it on the list. It's only bought once your rank is high enough.");
+            Shade(p, size, hovered, at >= 0);
+            float line = ImGui.GetTextLineHeight(), y = p.Y + (size.Y - line) / 2;
+            Widgets.CheckMark(new Vector2(p.X + Theme.Px(10), y), line, at >= 0, hovered);
+            var price = allowed ? $"{o.Price:N0} seals" : $"Rank too low, {o.Price:N0} seals";
+            float right = p.X + size.X - Theme.Px(12) - ImGui.CalcTextSize(price).X;
+            ImGui.GetWindowDrawList().AddText(new Vector2(right, y), Theme.U32(Theme.TextFaint), price);
+            Label(p + new Vector2(line + Theme.Px(20), 0), size.Y, right - Theme.Px(10), items.GetRowOrDefault(o.Item)?.Icon ?? 0, o.Name, allowed ? Theme.Text : Theme.TextFaint);
+        });
+        return changed;
     }
 
     public bool WhichRetainers()
@@ -177,24 +275,8 @@ internal sealed class Lists(Configuration cfg)
     public bool Items()
     {
         bool changed = false;
-        Widgets.Search("##crucibleitem", ref itemSearch, "Find gear, an item or feed", Theme.Px(300));
-        var q = itemSearch.Trim();
-        if (q.Length >= 2)
-        {
-            var hits = CrucibleItems.Everything.Where(i => !cfg.CrucibleWanted.Contains(i.Id) && !cfg.CrucibleUnwanted.Contains(i.Id) && i.Name.Contains(q, StringComparison.OrdinalIgnoreCase)).OrderBy(i => i.Name).Take(10).ToList();
-            foreach (var i in hits)
-            {
-                if (Widgets.Button($"Want##want{i.Id}", ButtonKind.Good, small: true)) { cfg.CrucibleWanted.Add(i.Id); changed = true; }
-                ImGui.SameLine();
-                if (Widgets.Button($"Never##never{i.Id}", small: true)) { cfg.CrucibleUnwanted.Add(i.Id); changed = true; }
-                ImGui.SameLine();
-                Widgets.Colored(i.Name, Theme.Text);
-                Widgets.Tip(CrucibleItems.About(i.Id));
-            }
-            if (hits.Count == 0) Widgets.Faint("Nothing else has that name.");
-        }
         Widgets.Colored("Bought and taken first", Theme.Text);
-        if (cfg.CrucibleWanted.Count == 0) Widgets.Faint("Nothing yet, so AetherDuty chooses.");
+        if (cfg.CrucibleWanted.Count == 0) Widgets.Faint("Nothing yet, so AetherDuty chooses. Pick something with Want below.");
         changed |= Ranked("wanted", cfg.CrucibleWanted, CrucibleItems.Name, CrucibleItems.About);
         if (cfg.CrucibleWanted.Count > 0 || cfg.CrucibleOnlyWanted)
         {
@@ -207,6 +289,29 @@ internal sealed class Lists(Configuration cfg)
         changed |= Unranked("unwanted", cfg.CrucibleUnwanted, CrucibleItems.Name);
         bool sell = cfg.CrucibleSell;
         if (Widgets.ToggleRow("Sell these in shops when I have any", ref sell)) { cfg.CrucibleSell = sell; changed = true; }
+        Widgets.Space(4);
+
+        Widgets.Search("##crucibleitem", ref itemSearch, "Search everything", PickerWidth);
+        var q = itemSearch.Trim();
+        if (q.Length == 0) Widgets.Segmented("##cruciblekind", ref itemKind, ["Gear", "Items", "Feed"], PickerWidth);
+        var shown = CrucibleItems.Everything.Where(i => q.Length > 0 ? i.Name.Contains(q, StringComparison.OrdinalIgnoreCase) : i.Kind == CrucibleItems.Kind.Gear + itemKind).ToList();
+        if (shown.Count == 0) { Widgets.Faint("Nothing has that name."); return changed; }
+        Rows($"##crucibleitems{(q.Length > 0 ? q : itemKind.ToString())}", shown, (i, p, size) =>
+        {
+            bool want = cfg.CrucibleWanted.Contains(i.Id), never = cfg.CrucibleUnwanted.Contains(i.Id), hovered = Over(p, size);
+            Shade(p, size, hovered, want || never);
+            var (clicked, left) = Choices(i.Id, p, size, ("Want", ButtonKind.Good, want), ("Never", ButtonKind.Caution, never));
+            var about = CrucibleItems.About(i.Id);
+            Label(p + new Vector2(Theme.Px(10), 0), size.Y, left - Theme.Px(10), CrucibleItems.Icon(i.Id), i.Name, Theme.Text, about);
+            if (about.Length > 0 && hovered && ImGui.GetMousePos().X < left) Widgets.Tooltip(about);
+            if (clicked < 0) return;
+            // Nothing can be both. Clicking the one it has takes it off again.
+            cfg.CrucibleWanted.Remove(i.Id);
+            cfg.CrucibleUnwanted.Remove(i.Id);
+            if (clicked == 0 && !want) cfg.CrucibleWanted.Add(i.Id);
+            if (clicked == 1 && !never) cfg.CrucibleUnwanted.Add(i.Id);
+            changed = true;
+        });
         return changed;
     }
 
@@ -214,39 +319,8 @@ internal sealed class Lists(Configuration cfg)
     {
         bool changed = false;
         static string Name(uint number) => Crucible.Everyone.Find(e => e.Number == number).Name ?? $"familiar {number}";
-        Widgets.Search("##cruciblefamiliar", ref familiarSearch, "Find a familiar", Theme.Px(300));
-        var q = familiarSearch.Trim();
-        if (q.Length > 0)
-        {
-            var hits = Crucible.Everyone.Where(e => e.Name.Contains(q, StringComparison.OrdinalIgnoreCase)).Take(10).ToList();
-            foreach (var (number, name) in hits)
-            {
-                using var _ = ImRaii.PushId((int)number);
-                // Someone can't be a favorite and left out at once.
-                if (Widgets.Button("Best", cfg.CrucibleOrder.Contains(number) ? ButtonKind.Good : ButtonKind.Secondary, small: true))
-                {
-                    if (!cfg.CrucibleOrder.Remove(number)) { cfg.CrucibleOrder.Add(number); cfg.CrucibleHome.Remove(number); cfg.CrucibleBench.Remove(number); }
-                    changed = true;
-                }
-                ImGui.SameLine();
-                if (Widgets.Button("Last resort", cfg.CrucibleBench.Contains(number) ? ButtonKind.Good : ButtonKind.Secondary, small: true))
-                {
-                    if (!cfg.CrucibleBench.Remove(number)) { cfg.CrucibleBench.Add(number); cfg.CrucibleOrder.Remove(number); }
-                    changed = true;
-                }
-                ImGui.SameLine();
-                if (Widgets.Button("Stays home", cfg.CrucibleHome.Contains(number) ? ButtonKind.Good : ButtonKind.Secondary, small: true))
-                {
-                    if (!cfg.CrucibleHome.Remove(number)) { cfg.CrucibleHome.Add(number); cfg.CrucibleOrder.Remove(number); }
-                    changed = true;
-                }
-                ImGui.SameLine();
-                Widgets.Colored(name, Theme.Text);
-            }
-            if (hits.Count == 0) Widgets.Faint("No familiar has that name.");
-        }
         Widgets.Colored("Best first", Theme.Text);
-        Widgets.Faint(cfg.CrucibleOrder.Count == 0 ? "Nobody yet, so the highest rank goes first." : "They fight, eat and are revived first. Everyone else follows by rank. One that's nearly down still waits.");
+        Widgets.Faint(cfg.CrucibleOrder.Count == 0 ? "Nobody yet, so the highest rank goes first. Pick someone with Best below." : "They fight, eat and are revived first. Everyone else follows by rank. One that's nearly down still waits.");
         changed |= Ranked("order", cfg.CrucibleOrder, Name);
         if (cfg.CrucibleBench.Count > 0)
         {
@@ -259,6 +333,32 @@ internal sealed class Lists(Configuration cfg)
             Widgets.Faint("With \"Fill up\" and \"Level up\".");
             changed |= Unranked("home", cfg.CrucibleHome, Name);
         }
+        Widgets.Space(4);
+
+        Widgets.Search("##cruciblefamiliar", ref familiarSearch, "Search familiars", PickerWidth);
+        var q = familiarSearch.Trim();
+        var shown = Crucible.Everyone.Where(e => e.Name.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (shown.Count == 0) { Widgets.Faint("No familiar has that name."); return changed; }
+        Rows($"##familiars{q}", shown, (e, p, size) =>
+        {
+            uint n = e.Number;
+            bool best = cfg.CrucibleOrder.Contains(n), bench = cfg.CrucibleBench.Contains(n), home = cfg.CrucibleHome.Contains(n);
+            Shade(p, size, Over(p, size), best || bench || home);
+            var (clicked, left) = Choices(n, p, size, ("Best", ButtonKind.Good, best), ("Last resort", ButtonKind.Good, bench), ("Stays home", ButtonKind.Good, home));
+            Label(p + new Vector2(Theme.Px(10), 0), size.Y, left - Theme.Px(10), Crucible.Icon(n), e.Name, Theme.Text);
+            if (clicked < 0) return;
+            // Someone can't be a favorite and left out at once.
+            if (clicked == 0)
+            {
+                if (!cfg.CrucibleOrder.Remove(n)) { cfg.CrucibleOrder.Add(n); cfg.CrucibleHome.Remove(n); cfg.CrucibleBench.Remove(n); }
+            }
+            else
+            {
+                var set = clicked == 1 ? cfg.CrucibleBench : cfg.CrucibleHome;
+                if (!set.Remove(n)) { set.Add(n); cfg.CrucibleOrder.Remove(n); }
+            }
+            changed = true;
+        });
         return changed;
     }
 }

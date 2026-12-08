@@ -68,6 +68,7 @@ internal sealed partial class CrucibleItems(Configuration cfg)
     public static List<(uint Id, string Name, Kind Kind)> Everything => everything ??= Sheet(false).Where(r => r.RowId > 0 && Read(r, 11).Length > 0).Select(r => (r.RowId, Name(r.RowId), KindOf(r.RowId))).Where(i => i.Item3 != Kind.None).ToList();
     /// <summary>What the game says about it, in the game's language.</summary>
     public static string About(uint item) => Read(Sheet(false).GetRowOrDefault(item), 12);
+    public static uint Icon(uint item) => Sheet(true).GetRowOrDefault(item) is { } row ? Convert.ToUInt32(row.ReadColumn(1)) : 0;
 
     /// <summary>Whether a familiar can eat it. The game knows each familiar by its number in the bestiary.</summary>
     public static bool Suits(uint feed, uint familiar)
