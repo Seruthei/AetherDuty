@@ -37,6 +37,13 @@ public static class Experience
         return past.Count > 0 ? (long)past.Average(r => r.Exp) : null;
     }
 
+    /// <summary>How your last runs compare with the game's data, without bonuses. 1 when there are none to go by.</summary>
+    public static double Factor(IEnumerable<RunRecord> history, DutyInfo d)
+    {
+        var past = history.Where(r => r.Duty == d.Id && r.Completed && r.Whole && r.Exp > 0 && r.Bonuses != null).TakeLast(10).ToList();
+        return past.Count > 0 && d.Exp > 0 ? past.Average(r => r.Exp - r.BonusExp) / d.Exp : 1;
+    }
+
     /// <summary>The ones worth comparing: those with the most EXP, and the two highest, so it shows why those aren't picked.</summary>
     public static List<DutyInfo> Compare(IEnumerable<DutyInfo> duties)
     {

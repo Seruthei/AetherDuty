@@ -1342,7 +1342,7 @@ public sealed class MainWindow : AppWindow
         Widgets.BeginCard(width);
         Widgets.CardTitle("Latest");
         foreach (var r in Enumerable.Reverse(runs).Take(30))
-            Row($"{r.Time:MMM d, HH:mm}   {DutyName(r.Duty)}", $"{r.Job} {r.Level}, {Time(r.Seconds)}" + (r.Exp > 0 ? $", +{Experience.Short(r.Exp)} EXP" : "") + (r.Deaths > 0 ? $", {r.Deaths} death{(r.Deaths == 1 ? "" : "s")}" : ""), r.Completed ? Theme.TextMuted : Theme.Amber, r.Result);
+            Row($"{r.Time:MMM d, HH:mm}   {DutyName(r.Duty)}", $"{r.Job} {r.Level}, {Time(r.Seconds)}" + (r.Exp > 0 ? $", +{Experience.Short(r.Exp)} EXP{(r.BonusExp > 0 ? $" ({r.BonusExp * 100.0 / r.Exp:0}% bonuses)" : "")}" : "") + (r.Deaths > 0 ? $", {r.Deaths} death{(r.Deaths == 1 ? "" : "s")}" : ""), r.Completed ? Theme.TextMuted : Theme.Amber, r.Result);
         Widgets.EndCard();
         if (session.Trouble.Worst(10) is { Count: > 0 } worst)
         {

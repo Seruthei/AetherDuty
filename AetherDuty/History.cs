@@ -15,6 +15,9 @@ public sealed record RunRecord(DateTime Time, uint Duty, string Job, int Level, 
     public long Exp { get; init; }
     /// <summary>From the entrance to the end, so its EXP says what a run gives.</summary>
     public bool Whole { get; init; }
+    /// <summary>How much of the EXP came from which bonus. Null when the game didn't say, and before 0.9.3.</summary>
+    public Dictionary<Duty.ExpKind, long>? Bonuses { get; init; }
+    [JsonIgnore] public long BonusExp => Bonuses?.Values.Sum() ?? 0;
 }
 
 /// <summary>Every run AetherDuty did, kept in its own file so the settings stay small.</summary>

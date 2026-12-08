@@ -72,7 +72,17 @@ internal sealed class Insights(Configuration cfg, Catalog catalog, LootTables lo
         ImGui.SameLine(0, gap);
         Widgets.StatTile("Company seals", s.Seals is { } seals ? Signed(seals) : "-", Theme.Accent, tile);
 
-        if (s.Exp > 0) Widgets.Colored($"+{Experience.Short(s.Exp)} EXP" + (s.Levels.Length > 0 ? $", {s.Levels}" : ""), Theme.Accent);
+        if (s.Exp > 0)
+        {
+            long extra = s.ExpBonuses.Values.Sum();
+            Widgets.Colored($"+{Experience.Short(s.Exp)} EXP" + (extra > 0 ? $", {extra * 100.0 / s.Exp:0}% of it from bonuses" : "") + (s.Levels.Length > 0 ? $", {s.Levels}" : ""), Theme.Text);
+            if (extra > 0)
+            {
+                var parts = s.ExpBonuses.Where(b => b.Value > 0).OrderBy(b => b.Key).Select(b => (b.Key, (double)b.Value)).Prepend((ExpKind.Base, Math.Max(0, s.Exp - extra))).ToList();
+                ExpBar(parts, s.Exp, Widgets.CardInnerWidth, Theme.Px(8));
+                Legend(parts.Select(x => (x.Item1, $"{ExpBonuses.Label(x.Item1)} {Experience.Short((long)x.Item2)} ({x.Item2 * 100 / s.Exp:0}%)")));
+            }
+        }
         var notes = new List<string>();
         if (s.Deaths > 0) notes.Add($"{s.Deaths} death{(s.Deaths == 1 ? "" : "s")}");
         if (s.Desynthesized > 0) notes.Add($"{s.Desynthesized} desynthesized");
@@ -186,10 +196,54 @@ internal sealed class Insights(Configuration cfg, Catalog catalog, LootTables lo
         }
     }
 
-    private sealed record ExpRow(DutyInfo Duty, long? Yours, double? Seconds)
+    private static Vector4 ColorOf(ExpKind k) => k switch
     {
-        public long Best => Yours ?? Duty.Exp;
+        ExpKind.Base => Theme.Accent, ExpKind.Armoury => Theme.Blue, ExpKind.Rested => Theme.Teal, ExpKind.Gear => Theme.Amber, ExpKind.Food => Theme.Good,
+        ExpKind.Battle => new Vector4(0.95f, 0.55f, 0.75f, 1), ExpKind.Mentor => new Vector4(0.80f, 0.90f, 0.45f, 1), ExpKind.Road => new Vector4(0.95f, 0.50f, 0.30f, 1), _ => Theme.TextMuted,
+    };
+
+    /// <summary>A bar in pieces, one for each source.</summary>
+    /// <param name="full">What a full bar would be.</param>
+    private static void ExpBar(IEnumerable<(ExpKind Kind, double Amount)> parts, double full, float width, float height)
+    {
+        var dl = ImGui.GetWindowDrawList();
+        var p = ImGui.GetCursorScreenPos();
+        ImGui.Dummy(new Vector2(width, height));
+        dl.AddRectFilled(p, p + new Vector2(width, height), Theme.U32(Theme.Frame), height / 2);
+        float x = p.X;
+        foreach (var (kind, amount) in parts)
+        {
+            float w = full <= 0 ? 0 : (float)(width * amount / full);
+            if (w < 0.5f) continue;
+            float to = Math.Min(p.X + width, x + w);
+            dl.AddRectFilled(new Vector2(x, p.Y), new Vector2(Math.Max(x + 1, to - 1), p.Y + height), Theme.U32(ColorOf(kind)), Theme.Px(2));
+            x = to;
+        }
     }
+
+    /// <summary>What the colors mean, on as many lines as it takes.</summary>
+    private static void Legend(IEnumerable<(ExpKind Kind, string Text)> items)
+    {
+        float dot = Theme.Px(9), right = Widgets.CardInnerRight, end = 0, h = ImGui.GetTextLineHeight();
+        foreach (var (kind, text) in items)
+        {
+            float w = dot + Theme.Px(6) + ImGui.CalcTextSize(text).X;
+            if (end > 0 && end + Theme.Px(16) + w <= right) ImGui.SameLine(0, Theme.Px(16));
+            var p = ImGui.GetCursorScreenPos();
+            ImGui.GetWindowDrawList().AddRectFilled(p + new Vector2(0, (h - dot) / 2), p + new Vector2(dot, (h + dot) / 2), Theme.U32(ColorOf(kind)), Theme.Px(2));
+            ImGui.GetWindowDrawList().AddText(p + new Vector2(dot + Theme.Px(6), 0), Theme.U32(Theme.TextMuted), text);
+            ImGui.Dummy(new Vector2(w, h));
+            end = p.X + w;
+        }
+    }
+
+    private sealed record ExpRow(DutyInfo Duty, long? Yours, double? Seconds, List<(ExpKind Kind, double Amount)> Parts)
+    {
+        public double Total { get; } = Parts.Sum(x => x.Amount);
+        public double Extra => Total - Duty.Exp;
+    }
+    private List<ExpBonus> bonuses = [];
+    private int runsToNext;
     private List<ExpRow> exp = [];
     private uint expPick;
     private ExpState me;
@@ -202,8 +256,13 @@ internal sealed class Insights(Configuration cfg, Catalog catalog, LootTables lo
         me = Experience.Now();
         // Nothing at the highest level.
         if ((levelTakes = Experience.ToNext(me.Level)) <= 0 || me.Level >= Session.MaxLevel()) return;
-        exp = Experience.Compare(catalog.LevelingOptions()).Select(d => new ExpRow(d, Experience.Yours(session.History.Runs, d.Id), Estimate.RunSeconds([], session.History.Runs, d.Id))).ToList();
-        expPick = (session.Running ? session.Current : catalog.ForLeveling())?.Id ?? 0;
+        bonuses = ExpBonuses.Active();
+        long pool = ExpBonuses.RestedPool;
+        exp = Experience.Compare(catalog.LevelingOptions()).Select(d => new ExpRow(d, Experience.Yours(session.History.Runs, d.Id), Estimate.RunSeconds([], session.History.Runs, d.Id),
+            ExpBonuses.Run(d.Exp - d.FinishExp, d.FinishExp, bonuses, pool).OrderBy(x => x.Key).Select(x => (x.Key, x.Value)).ToList())).ToList();
+        var now = session.Running ? session.Current : catalog.ForLeveling();
+        expPick = now?.Id ?? 0;
+        runsToNext = now == null ? 0 : ExpBonuses.Runs(Math.Max(1, levelTakes - me.Exp), now.Exp - now.FinishExp, now.FinishExp, bonuses, pool, Experience.Factor(session.History.Runs, now));
     }
 
     /// <summary>What the dungeons your job can do give, so you can see why one is picked. Returns the one you'd rather run.</summary>
@@ -212,35 +271,42 @@ internal sealed class Insights(Configuration cfg, Catalog catalog, LootTables lo
         if (exp.Count == 0) return null;
         DutyInfo? wanted = null;
         Widgets.BeginCard(width);
-        Widgets.CardTitle("EXP for each run", "From the game's data: bosses and finishing. Bonuses, like food and rested EXP, aren't included.", FontAwesomeIcon.ChartBar);
-        if (exp.Find(x => x.Duty.Id == expPick) is { Best: > 0 } pick)
+        Widgets.CardTitle("EXP for each run", "Bosses and finishing, from the game's data, with the bonuses you have right now. Most bonuses only count for bosses.", FontAwesomeIcon.ChartBar);
+        if (runsToNext > 0 && exp.Find(x => x.Duty.Id == expPick) is { } pick)
         {
-            int runs = (int)Math.Ceiling(Math.Max(1, levelTakes - me.Exp) / (double)pick.Best);
+            int runs = runsToNext;
             Widgets.Colored($"About {runs:N0} run{(runs == 1 ? "" : "s")} of {pick.Duty.Name} to level {me.Level + 1}" + (pick.Seconds is { } s ? $", roughly {Estimate.Time(runs * s)}" : ""), Theme.Text, wrap: true);
             Widgets.Space(1);
         }
-        long most = Math.Max(1, exp.Max(x => x.Duty.Exp));
+        if (bonuses.Count > 0)
+        {
+            Legend(bonuses.OrderBy(b => b.Kind).Select(b => (b.Kind, $"{b.Name} +{b.Boss:0.#}%")).Prepend((ExpKind.Base, ExpBonuses.Label(ExpKind.Base))));
+            Widgets.Space(1);
+        }
+        else Widgets.Faint("You have no EXP bonus right now. Food gives 3%.");
+        double most = Math.Max(1, exp.Max(x => x.Total));
         foreach (var x in exp)
         {
             using var _ = ImRaii.PushId((int)x.Duty.Id);
             bool picked = x.Duty.Id == expPick;
             var p = ImGui.GetCursorScreenPos();
             float h = ImGui.GetFrameHeight(), line = ImGui.GetTextLineHeight(), right = Widgets.CardInnerRight, button = Theme.Px(86), end = right - button - Theme.Px(12);
-            var gives = $"{Experience.Short(x.Duty.Exp)} EXP, {x.Duty.Exp * 100.0 / levelTakes:0}% of a level";
+            var gives = $"{Experience.Short((long)x.Total)} EXP" + (x.Extra > 0 ? $" ({x.Extra * 100 / x.Total:0}% bonuses)" : "") + $", {x.Total * 100 / levelTakes:0}% of a level";
             float w = ImGui.CalcTextSize(gives).X;
             ImGui.SetCursorScreenPos(p + new Vector2(0, (h - line) / 2));
             Widgets.Colored(Widgets.Fit($"{x.Duty.Level}  {x.Duty.Name}", end - w - Theme.Px(12) - p.X), picked ? Theme.Accent : Theme.Text);
             ImGui.SetCursorScreenPos(new Vector2(end - w, p.Y + (h - line) / 2));
             Widgets.Colored(gives, picked ? Theme.Text : Theme.TextMuted);
             ImGui.SetCursorScreenPos(new Vector2(right - button, p.Y));
-            if (picked) { ImGui.SetCursorScreenPos(new Vector2(right - button, p.Y + (h - line) / 2)); Widgets.Pill(session.Running ? "Running" : "Picked", Theme.Good); }
+            if (picked) { ImGui.SetCursorScreenPos(new Vector2(right - button, p.Y + (h - line) / 2)); Widgets.Pill(session.Running ? "Running" : "Picked", Theme.Good); Widgets.Tip("Leveling goes by the EXP without bonuses. With them, a lower dungeon can come out a few percent ahead."); }
             else
             {
                 if (Widgets.Button("Run this", ButtonKind.Secondary, button, enabled: !session.Running)) wanted = x.Duty;
                 Widgets.Tip("Switches to One duty with this dungeon. It then stays there instead of moving on as you level up.");
             }
             ImGui.SetCursorScreenPos(p + new Vector2(0, h + Theme.Px(2)));
-            Widgets.ProgressBar(x.Duty.Exp / (float)most, end - p.X, Theme.Px(5), picked ? Theme.Accent : Theme.TextFaint);
+            ExpBar(x.Parts, most, end - p.X, Theme.Px(7));
+            if (x.Extra > 0) Widgets.Tip(string.Join("\n", x.Parts.Where(b => b.Amount >= 1).Select(b => $"{ExpBonuses.Label(b.Kind)}: {Experience.Short((long)b.Amount)} ({b.Amount * 100 / x.Total:0}%)")));
             if (x.Yours != null || x.Seconds != null)
             {
                 var own = new List<string>();

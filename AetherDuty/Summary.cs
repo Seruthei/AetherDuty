@@ -36,6 +36,8 @@ public sealed class SessionSummary
     public long? Gil { get; set; }
     public int? Seals { get; set; }
     public long Exp { get; set; }
+    /// <summary>The part of it that came from bonuses, by where from.</summary>
+    public Dictionary<Duty.ExpKind, long> ExpBonuses { get; set; } = new();
     /// <summary>"WAR 78 to 80", or empty when no level was gained.</summary>
     public string Levels { get; set; } = "";
     public int Desynthesized { get; set; }

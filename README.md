@@ -36,8 +36,9 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
 ## What it does
 
 - **Running:** one duty, a playlist, or leveling that picks the dungeon with the most EXP for your job.
-- **EXP:** compares what the dungeons your job can do give, and about how many runs the next level takes. History and the summary show
-  what you really got.
+- **EXP:** compares what the dungeons your job can do give, and about how many runs the next level takes. It counts the
+  bonuses you have active, like the Armoury Bonus, rested EXP, earrings, food and Free Company buffs. History and the summary show
+  what you really got, and how much of it came from bonuses.
 - **Finding a duty:** filter by type, difficulty, way in and expansion.
 - **Ways in:** Duty Support, Trust, Squadron, unsynced, variant dungeons, Hall of the Novice, Beastmaster's Crucible and the
   Duty Finder. The Duty Finder can match you with other players, who may notice automated play.

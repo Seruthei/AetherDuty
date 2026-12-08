@@ -22,7 +22,7 @@ internal static unsafe class Inventory
         InventoryType.Crystals, InventoryType.Currency,
     ];
 
-    private static List<BagItem> Read(InventoryType[] types)
+    internal static List<BagItem> Read(InventoryType[] types)
     {
         var res = new List<BagItem>();
         var inv = InventoryManager.Instance();

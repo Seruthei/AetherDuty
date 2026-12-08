@@ -27,6 +27,8 @@ public sealed record DutyInfo(uint Id, string Name, int Level, int ItemLevel, ui
     public int Players { get; init; }
     /// <summary>What its bosses and finishing it give together.</summary>
     public long Exp { get; init; }
+    /// <summary>The part of it that's for finishing, which most bonuses don't count for.</summary>
+    public long FinishExp { get; init; }
 
     /// <summary>Every way in that the game offers for it.</summary>
     public List<EntryMode> Ways { get; } = [];
@@ -91,6 +93,7 @@ public sealed class Catalog(Configuration cfg)
                 Difficulty = DifficultyOf(c.ContentType.RowId, english.GetRowOrDefault(c.RowId)?.Name.ExtractText() ?? ""),
                 Players = c.ContentMemberType.ValueNullable is { } m ? m.MembersPerParty * System.Math.Max(1, (int)m.PartyCount) : 1,
                 Exp = c.ContentLinkType == 1 && instances.GetRowOrDefault(c.Content.RowId) is { } i ? i.InstanceClearExp + (long)i.FinalBossExp + i.BossExp.Sum(x => (long)x) : 0,
+                FinishExp = c.ContentLinkType == 1 ? instances.GetRowOrDefault(c.Content.RowId)?.InstanceClearExp ?? 0 : 0,
             })
             .OrderBy(d => d.Level).ThenBy(d => d.ItemLevel).ThenBy(d => d.Name).ToList();
         foreach (var d in Duties) d.Ways.AddRange(WaysInto(d));

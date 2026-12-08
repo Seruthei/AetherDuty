@@ -81,6 +81,7 @@ public sealed class Session : IDisposable
         roller = new Roller(cfg);
         Services.DutyState.DutyCompleted += OnCompleted;
         Services.Chat.ChatMessage += OnChat;
+        Services.Chat.LogMessage += OnLog;
         Seals.Arrived = () => Goals.Tick(force: true, counting: false);
     }
 
@@ -89,6 +90,7 @@ public sealed class Session : IDisposable
         disposed = true;
         Services.DutyState.DutyCompleted -= OnCompleted;
         Services.Chat.ChatMessage -= OnChat;
+        Services.Chat.LogMessage -= OnLog;
         Seals.Arrived = null;
         if (dark) { dark = false; ECommons.GameFunctions.RenderDisableManager.RemoveRequest(); }
         if (Running) LetGo();
@@ -98,6 +100,17 @@ public sealed class Session : IDisposable
     }
 
     private void OnCompleted(Dalamud.Game.DutyState.IDutyStateEventArgs _) => dutyComplete = true;
+
+    // ---------------- EXP ----------------
+
+    private ExpMeter? meter;
+
+    private void OnLog(Dalamud.Game.Chat.ILogMessage message)
+    {
+        if (meter == null || !ExpMeter.IsGain(message.LogMessageId)) return;
+        try { if (message.TryGetIntParameter(1, out int amount) && message.TryGetIntParameter(2, out int percent)) meter.Add(amount, percent, ExpBonuses.Active()); }
+        catch (Exception ex) { RunLog.Add(ex, "Reading the EXP bonuses failed"); }
+    }
 
     // ---------------- people ----------------
 
@@ -664,6 +677,7 @@ public sealed class Session : IDisposable
                 AverageRun = RunTimes.Count > 0 ? RunTimes.Average(t => t.TotalSeconds) : 0,
                 Gil = home ? Inventory.Gil - gilAtStart : null, Seals = home ? Seals.Held - sealsAtStart : null,
                 Exp = History.Runs.Where(r => r.Time >= startedAt).Sum(r => r.Exp),
+                ExpBonuses = History.Runs.Where(r => r.Time >= startedAt && r.Bonuses != null).SelectMany(r => r.Bonuses!).GroupBy(b => b.Key).ToDictionary(g => g.Key, g => g.Sum(b => b.Value)),
                 Levels = exp.Job != 0 && exp.Job == expAtStart.Job && exp.Level > expAtStart.Level ? $"{Services.PlayerState.ClassJob.ValueNullable?.Abbreviation.ExtractText()} {expAtStart.Level} to {exp.Level}" : "",
                 Desynthesized = Desynthesized, TurnedIn = TurnedIn,
                 // Gil and seals have their own lines.
@@ -672,11 +686,12 @@ public sealed class Session : IDisposable
             };
             Last.Save();
             int items = Last.Loot.Values.Sum();
+            var gained = Last.Exp > 0 ? $", +{Experience.Short(Last.Exp)} EXP" + (Last.ExpBonuses.Values.Sum() is > 0 and var extra ? $" ({extra * 100.0 / Last.Exp:0}% from bonuses)" : "") : "";
             if (RunsDone + failedRuns > 0)
-                Services.Chat.Print($"[AetherDuty] {Count(RunsDone)} in {Estimate.Time(Last.Seconds)}, {items:N0} item{(items == 1 ? "" : "s")} picked up{(Incidents.Since(startedAt).Count is > 0 and var bad ? $". {Count(bad)} had trouble, and the log is saved" : "")}. Type /aed to see the summary");
+                Services.Chat.Print($"[AetherDuty] {Count(RunsDone)} in {Estimate.Time(Last.Seconds)}{gained}, {items:N0} item{(items == 1 ? "" : "s")} picked up{(Incidents.Since(startedAt).Count is > 0 and var bad ? $". {Count(bad)} had trouble, and the log is saved" : "")}. Type /aed to see the summary");
             // Not when you pressed Stop: you're there.
             if (cfg.NotifyEnded && end != "Stopped")
-                Notify.Send(cfg, $"{(failed ? "The runs ended early" : "The runs are done")}: {end}.\n{Count(RunsDone)} in {Estimate.Time(Last.Seconds)}{(failedRuns > 0 ? $", {failedRuns} failed" : "")}, {items:N0} item{(items == 1 ? "" : "s")} picked up.");
+                Notify.Send(cfg, $"{(failed ? "The runs ended early" : "The runs are done")}: {end}.\n{Count(RunsDone)} in {Estimate.Time(Last.Seconds)}{(failedRuns > 0 ? $", {failedRuns} failed" : "")}{gained}, {items:N0} item{(items == 1 ? "" : "s")} picked up.");
         }
         catch (Exception ex) { RunLog.Add(ex, "The summary couldn't be made"); }
     }
@@ -918,6 +933,7 @@ public sealed class Session : IDisposable
 
         long began = Pause.Now;
         var expBefore = Experience.Now();
+        meter = new ExpMeter();
         var runner = Walker(route, mode);
         string result = "Stopped";
         TimeSpan Took() => TimeSpan.FromMilliseconds(Pause.Now - began);
@@ -940,9 +956,13 @@ public sealed class Session : IDisposable
         catch (RunStopped ex) { result = ex.Message; throw; }
         finally
         {
+            long earned = Experience.Gained(expBefore, Experience.Now(), Experience.ToNext);
+            var bonuses = meter?.Bonuses(earned);
+            if (earned > 0) RunLog.Add($"EXP: {earned:N0}, {bonuses?.Values.Sum() ?? 0:N0} of it from bonuses in {meter?.Count ?? 0} messages ({string.Join(", ", bonuses?.Select(b => $"{b.Key} {b.Value:N0}") ?? [])}). The game's data says {d.Exp:N0}. Marks: {ExpBonuses.Marks()}", LogKind.Detail);
+            meter = null;
             History.Add(new RunRecord(DateTime.Now, d.Id, Services.PlayerState.ClassJob.ValueNullable?.Abbreviation.ExtractText() ?? "", Services.PlayerState.Level,
                 Took().TotalSeconds, runner.Deaths, result)
-                { Exp = Experience.Gained(expBefore, Experience.Now(), Experience.ToNext), Whole = !inside && result.Length == 0 });
+                { Exp = earned, Whole = !inside && result.Length == 0, Bonuses = bonuses });
             deaths += runner.Deaths;
             if (result.Length > 0 && result != "Stopped") failedRuns++;      // "Stopped" is you pressing Stop
             if (!ran.Contains(d.Name)) ran.Add(d.Name);
