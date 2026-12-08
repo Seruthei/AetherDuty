@@ -35,6 +35,7 @@ internal static unsafe class GameUi
     /// <summary>Logged in, loaded, alive and free to act.</summary>
     public static bool Ready => Services.ObjectTable.LocalPlayer != null && !Loading && !Occupied && !Dead;
 
+    public static bool CanUseGeneralAction(uint id) => ActionManager.Instance()->GetActionStatus(ActionType.GeneralAction, id) == 0;
     public static bool UseGeneralAction(uint id) => ActionManager.Instance()->UseAction(ActionType.GeneralAction, id);
 
     public static void CancelCast()

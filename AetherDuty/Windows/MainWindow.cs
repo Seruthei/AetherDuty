@@ -396,7 +396,9 @@ public sealed class MainWindow : AppWindow
         {
             if (Widgets.Callout(width, Theme.Amber, "Paused: " + session.PauseReason, "Fix it by hand in the game, then carry on from where you are.", "Resume")) session.Resume();
         }
-        else if (!session.Running)
+        // Back at the PC while it's still going.
+        if (session.Running && !session.Testing) Insights.Troubled(width, "Runs that had trouble since Start", session.Incidents.Since(session.StartedAt), 3);
+        if (!session.Running)
         {
             if (session.Last is { Hidden: false } last && DateTime.Now - last.Ended < TimeSpan.FromDays(1)) insights.Summary(width, canHide: true);
             if (problems.Count > 0) Apply(Insights.List(width, Theme.Amber, "Before you can start", problems));
@@ -899,9 +901,15 @@ public sealed class MainWindow : AppWindow
             form.Toggle("When everything from the duty is stored", cfg.StopWhenStored, v => cfg.StopWhenStored = v, "Only when running one duty. The GlamourLog plugin says what's in your glamour dresser and armoire.");
             form.Custom("blue mage spells learned", SpellList);
             form.Number("When fewer bag slots than this are free", cfg.MinFreeSlots, v => cfg.MinFreeSlots = v, 1, 100);
-            form.Number("Try a failed run again", cfg.RetryRuns, v => cfg.RetryRuns = v, 0, 10, "This many times in a row, when a run ends early: too many deaths, or being put out of the duty. After that the runs stop. 0 stops at the first one.");
-            form.Number("Deaths before a run has failed", cfg.MaxDeaths, v => cfg.MaxDeaths = v, 1, 20);
         }, "Checked between runs, never in the middle of one.", open: false);
+        form.Section("When a run goes wrong", FontAwesomeIcon.FirstAid, () =>
+        {
+            form.Number("Stuck: go back to the entrance first", cfg.StuckReturns, v => cfg.StuckReturns = v, 0, 5, "This many times in one run, with the game's Return, when a new path, jumping and rebuilding the map didn't help. Return has a 15 minute cooldown; while it can't be used, the next setting applies right away.");
+            form.Choice("Still stuck", (int)cfg.WhenStuck, v => cfg.WhenStuck = (StuckMode)v, ["Start the duty over", "Pause and wait for me"],
+                        cfg.WhenStuck == StuckMode.Restart ? "Leaves and goes in again, which counts as a failed run. With other players, or when there are no tries left, it pauses instead." : null);
+            form.Number("Deaths before a run has failed", cfg.MaxDeaths, v => cfg.MaxDeaths = v, 1, 20);
+            form.Number("Try a failed run again", cfg.RetryRuns, v => cfg.RetryRuns = v, 0, 10, "This many times in a row, when a run fails or is stuck. A finished run starts the count over. 0 never tries again.");
+        }, open: false);
         form.Section("When it's done", FontAwesomeIcon.DoorOpen, () =>
         {
             form.Select("Then", (int)cfg.AtEnd, v => cfg.AtEnd = (AtEnd)v, ["Do nothing", "Log out", "Close the game", "Start AutoRetainer's multi mode", "Start AutoRetainer's night mode", "Shut down the PC"],
@@ -1291,6 +1299,7 @@ public sealed class MainWindow : AppWindow
     {
         Widgets.PageTitle("History", "Runs AetherDuty has done, on all your characters.");
         insights.Summary(width, canHide: false);
+        Insights.Troubled(width, "Runs that had trouble", session.Incidents.All, 15, session.Running ? null : session.Incidents.Clear);
         var runs = session.History.Runs;
         if (runs.Count == 0)
         {
@@ -1423,6 +1432,7 @@ public sealed class MainWindow : AppWindow
                 if (cfg.NotifyUser.Length > 0 && !Notify.ValidUser(cfg.NotifyUser)) form.Note("A user ID is only digits. Turn on Developer Mode in Discord, then right-click yourself and copy it.", Theme.Amber);
                 form.Toggle("When the runs end", cfg.NotifyEnded, v => cfg.NotifyEnded = v, "Not when you press Stop yourself.", sub: true);
                 form.Toggle("When a run pauses because it needs you", cfg.NotifyPaused, v => cfg.NotifyPaused = v, sub: true);
+                form.Toggle("When a duty is started over", cfg.NotifyRetry, v => cfg.NotifyRetry = v, "After a run failed or was stuck.", sub: true);
                 form.Button("Try it", "Send a test", () => _ = Notify.Post(cfg, "This is a test from AetherDuty.").ContinueWith(t => notice = t.Result ?? "Sent. Look in your Discord channel"), sub: true);
             }
             form.Toggle("Pause when a GM is nearby or writes to me", cfg.PauseOnGm, v => cfg.PauseOnGm = v, "Hands you the controls, with the sound and the notifications above.");

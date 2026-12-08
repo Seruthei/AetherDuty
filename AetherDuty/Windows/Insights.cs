@@ -78,6 +78,13 @@ internal sealed class Insights(Configuration cfg, Catalog catalog, LootTables lo
         if (s.TurnedIn > 0) notes.Add($"{s.TurnedIn} turned in");
         if (notes.Count > 0) Widgets.Muted(string.Join(", ", notes));
 
+        if (session.Incidents.All.Where(i => i.Time >= s.Started && i.Time <= s.Ended).ToList() is { Count: > 0 } bad)
+        {
+            Widgets.Space(1);
+            Widgets.Colored($"{bad.Count} run{(bad.Count == 1 ? "" : "s")} had trouble. The log of each is saved, so you can still share it:", Theme.Amber, wrap: true);
+            IncidentRows(bad, 10);
+        }
+
         if (s.Loot.Count > 0)
         {
             var sheet = Services.Data.GetExcelSheet<Item>();
@@ -103,6 +110,43 @@ internal sealed class Insights(Configuration cfg, Catalog catalog, LootTables lo
         }
         if (canHide && Widgets.Button("Hide", ButtonKind.Ghost, small: true)) session.HideLast();
         Widgets.EndCard();
+    }
+
+    /// <summary>Runs that had trouble, in a card of their own.</summary>
+    public static void Troubled(float width, string title, List<Incident> runs, int most, System.Action? clear = null)
+    {
+        if (runs.Count == 0) return;
+        Widgets.BeginCard(width, Theme.Amber);
+        Widgets.CardTitle(title, "The log of each run was saved when it happened. Names and folders are left out.", FontAwesomeIcon.ExclamationTriangle);
+        IncidentRows(runs, most);
+        if (clear != null && Widgets.ConfirmButton("Delete these logs")) clear();
+        Widgets.EndCard();
+    }
+
+    private static void IncidentRows(List<Incident> runs, int most)
+    {
+        foreach (var i in Enumerable.Reverse(runs).Take(most))
+        {
+            using var _ = ImRaii.PushId(i.Id);
+            Widgets.Colored($"{(i.Time.Date == DateTime.Today ? i.Time.ToString("HH:mm") : i.Time.ToString("MMM d, HH:mm"))}  {i.Duty}", Theme.Text);
+            foreach (var e in i.Events.TakeLast(6)) Widgets.Muted(e);
+            if (i.Outcome.Length > 0) Widgets.Faint(i.Outcome + ".");
+            if (Widgets.Button("Copy log", small: true, icon: FontAwesomeIcon.Copy)) Copy(i);
+            Widgets.Tip("Copies what went wrong and the log of this run. Paste it with Ctrl+V wherever you want to share it.");
+            ImGui.SameLine();
+            if (Widgets.Button("Copy log and open Discord", ButtonKind.Ghost, small: true, icon: FontAwesomeIcon.Comments) && Copy(i)) Dalamud.Utility.Util.OpenLink(Report.Discussion);
+            Widgets.Tip("Opens #duty-discussion on the Aether Plugins server. Nothing is posted until you paste and send it there.");
+            Widgets.Space(1);
+        }
+        if (runs.Count > most) Widgets.Faint($"And {runs.Count - most} more before that.");
+    }
+
+    private static bool Copy(Incident i)
+    {
+        if (Incidents.Log(i) is not { } log) { Toasts.Show("That log is gone", Theme.Amber); return false; }
+        ImGui.SetClipboardText(log);
+        Toasts.Show("Log copied. Paste it with Ctrl+V");
+        return true;
     }
 
     internal static Vector4 RarityColor(byte r) => r switch { 2 => Theme.Good, 3 => Theme.Blue, 4 => Theme.Accent, 7 => new Vector4(0.95f, 0.55f, 0.75f, 1), _ => Theme.Text };

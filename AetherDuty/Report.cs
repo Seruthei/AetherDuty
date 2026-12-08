@@ -92,14 +92,26 @@ public static class Report
         return res.Count > 0 ? string.Join(", ", res) : "none";
     }
 
+    /// <summary>One run's own report: what went wrong in it, and the log from its start.</summary>
+    /// <returns>And whether all of the run's log fitted.</returns>
+    public static (string Text, bool Whole) ForRun(Incident run, string summary, DateTime began)
+    {
+        var head = Privacy.Clean($"{run.Duty}, {run.Time:yyyy-MM-dd HH:mm}\nWhat went wrong:\n" + string.Join("\n", run.Events.Select(e => "- " + e)) + (run.Outcome.Length > 0 ? "\nHow it ended: " + run.Outcome : "")) + "\n\n" + summary;
+        var log = Log(Longest - head.Length, out bool whole, since: began);
+        return ($"{head}\n\nLog of this run:\n{log}".Replace("```", "'''"), whole);
+    }
+
     /// <summary>The newest lines that fit, oldest first.</summary>
-    public static string Log(int room, LogKind least = LogKind.Detail)
+    public static string Log(int room, LogKind least = LogKind.Detail) => Log(room, out _, least);
+
+    private static string Log(int room, out bool whole, LogKind least = LogKind.Detail, DateTime since = default)
     {
         var res = new List<string>();
-        foreach (var l in Enumerable.Reverse(RunLog.Lines).Where(l => l.Kind >= least))
+        whole = true;
+        foreach (var l in Enumerable.Reverse(RunLog.Lines).Where(l => l.Kind >= least && l.Time >= since))
         {
             var line = Privacy.Clean($"{l.Time:MM-dd HH:mm:ss} {(l.Kind >= LogKind.Warning ? l.Kind.ToString().ToUpperInvariant() + " " : "")}{l.Text}");
-            if ((room -= line.Length + 1) < 0) break;
+            if ((room -= line.Length + 1) < 0) { whole = false; break; }
             res.Add(line);
         }
         res.Reverse();

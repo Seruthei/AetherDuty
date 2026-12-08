@@ -26,6 +26,13 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
     private bool rebuilt;
     private long repeatingSince = -1;
 
+    /// <summary>Trying out a route: being stuck is for whoever is building it to look at.</summary>
+    public bool Trial { get; init; }
+    /// <summary>Whether the duty may be left and started over when this run can't go on.</summary>
+    public Func<bool> MayRestart { get; init; } = () => false;
+    /// <summary>Told where it was stuck, when it sorts that out by itself.</summary>
+    public Action<string>? WasStuck { get; init; }
+
     public int Deaths { get; private set; }
     /// <summary>The step each death happened on.</summary>
     public List<int> DiedAt { get; } = [];
@@ -143,7 +150,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
             status("Route finished, waiting for the duty to complete");
             // Complete, but the results never came up.
             if (board != null && completed() && !await Wait.For(() => Finished || GameUi.Dead, 30_000, ct)) { over = true; return; }
-            if (!await Wait.For(() => Finished || GameUi.Dead, 120_000, ct)) { hold("the route ended but the duty isn't complete"); await Wait.Ticks(1, ct); }
+            if (!await Wait.For(() => Finished || GameUi.Dead, 120_000, ct)) { await Stuck("the route ended but the duty isn't complete", ct); }
             return;
         }
 
@@ -162,7 +169,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         if (PathRules.Again(step) && !Finished)
         {
             if (repeatingSince < 0) repeatingSince = Pause.Now;
-            if (Pause.Now - repeatingSince > 300_000) hold($"step {Index + 1} ({step.Name}) keeps repeating");
+            if (Pause.Now - repeatingSince > 300_000) { await Stuck($"step {Index + 1} ({step.Name}) keeps repeating", ct); return; }
             beaten.Remove(Index);
             await Wait.Ms(250, ct);
             return;
@@ -232,7 +239,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
                 hiding = false;
             }
             bool move = ((GameUi.InCombat && stopForCombat) || engaging) && !Ipc.Moving;
-            want = !bossMod ? null : move ? (attack ? Presets.Full : Presets.Movement) : attack ? Presets.Attack : null;
+            want = !bossMod || returning ? null : move ? (attack ? Presets.Full : Presets.Movement) : attack ? Presets.Attack : null;
         }
         var now = Ipc.ActivePreset();
         if (want == null) { if (Presets.IsOurs(now)) Ipc.ClearPreset(); }
@@ -274,6 +281,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
                 // The fight has its own movement; carry on from wherever it ends.
                 Ipc.StopMoving();
                 if (stopAtBoss && d < 40) return true;
+                await CheckFight(ct);
                 await Wait.For(() => !GameUi.InCombat || GameUi.Dead || Finished, 1000, ct);
                 since = Pause.Now;
                 best = float.MaxValue;
@@ -300,8 +308,8 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
                 }
                 else if (nudges >= 5)
                 {
-                    hold($"stuck on step {Index + 1}, {d:0} yalms from where it should be");
-                    await Wait.Ticks(1, ct);                             // holds here, so nothing more is sent while you have the controls
+                    await Stuck($"stuck on step {Index + 1}, {d:0} yalms from where it should be", ct);
+                    return false;
                 }
                 else
                 {
@@ -399,7 +407,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         if (coral == 0) coral = Read();
         if (part != "2") return true;
         if (coral == 0 && askedForCoral) return true;
-        if (coral == 0) { askedForCoral = true; hold("couldn't tell which coral is the right one; touch it yourself"); await Wait.Ticks(1, ct); }
+        if (coral == 0) { askedForCoral = true; await GiveUp("couldn't tell which coral is the right one; touch it yourself", ct); }
         return await Interact(coral, ct);
     }
 
@@ -424,7 +432,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
             return false;
         }, 60_000, ct);
         if (GameUi.Dead) return false;
-        if (!ridden && !Finished) { hold("couldn't use the tailwind relic; ride it yourself"); await Wait.Ticks(1, ct); }
+        if (!ridden && !Finished) { await GiveUp("couldn't use the tailwind relic; ride it yourself", ct); }
         await Wait.Ms(2000, ct);
         return true;
     }
@@ -449,7 +457,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
             return false;
         }, 60_000, ct);
         if (GameUi.Dead) return false;
-        if (!inside) { hold("couldn't get into the magitek armor; get in yourself"); await Wait.Ticks(1, ct); }
+        if (!inside) { await GiveUp("couldn't get into the magitek armor; get in yourself", ct); }
         return true;
     }
 
@@ -484,7 +492,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
     {
         // Already voted, such as after a pause.
         if (!await Wait.For(() => GameUi.IsReady("VVDVoteRoute"), 5000, ct)) return;
-        if (!await Wait.For(() => Choose(entry) || GameUi.Dead || Finished, 15_000, ct)) { hold("couldn't vote for the way; vote yourself"); await Wait.Ticks(1, ct); }
+        if (!await Wait.For(() => Choose(entry) || GameUi.Dead || Finished, 15_000, ct)) { await GiveUp("couldn't vote for the way; vote yourself", ct); }
         await Wait.For(() => !GameUi.IsReady("VVDVoteRoute"), 60_000, ct);
 
         static unsafe bool Choose(int entry)
@@ -522,7 +530,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
                 bossMod = attacking;
                 return false;
             }, 300_000, ct);
-            if (!moved) { hold("this fight isn't going on; do it yourself"); await Wait.Ticks(1, ct); }
+            if (!moved) { await GiveUp("this fight isn't going on; do it yourself", ct); }
         }
         finally { bossMod = wait; }
         return !GameUi.Dead;
@@ -545,7 +553,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
                 else if (GameUi.Ready && !Ipc.Moving && Vector3.Distance(o.Position, GameUi.Position) > 3) Ipc.PathTo(o.Position);
                 return false;
             }, 300_000, ct);
-            if (!gone) { hold("this fight is taking longer than 5 minutes; do it yourself"); await Wait.Ticks(1, ct); }
+            if (!gone) { await GiveUp("this fight is taking longer than 5 minutes; do it yourself", ct); }
         }
         finally { engaging = false; }
         Ipc.StopMoving();
@@ -558,7 +566,25 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
 
     private static bool On(PathStep s) => s.Arg(0).Equals("on", StringComparison.OrdinalIgnoreCase);
 
-    private Task<bool> OutOfCombat(CancellationToken ct) => Wait.For(() => !GameUi.InCombat || GameUi.Dead || Finished, 600_000, ct);
+    private async Task OutOfCombat(CancellationToken ct)
+    {
+        var end = Pause.Now + 600_000;
+        while (GameUi.InCombat && !GameUi.Dead && !Finished && Pause.Now < end)
+        {
+            await CheckFight(ct);
+            await Wait.Ticks(3, ct);
+        }
+    }
+
+    private readonly FightWatch fight = new();
+
+    private async Task CheckFight(CancellationToken ct)
+    {
+        if (board != null || Services.Condition[ConditionFlag.OccupiedInCutSceneEvent] || Services.Condition[ConditionFlag.WatchingCutscene]) { fight.Reset(); return; }
+        if (!fight.Stuck(Pause.Now, Enemies(GameUi.Position, 60).Sum(e => (long)((IBattleNpc)e).CurrentHp))) return;
+        fight.Reset();
+        await GiveUp("this fight isn't getting anywhere: no enemy has lost HP for 3 minutes", ct);
+    }
 
     private async Task WaitFor(string[] a, CancellationToken ct)
     {
@@ -699,6 +725,88 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         if (GameUi.InCombat || GameUi.Dead || !coffer.IsValid()) return;
         GameUi.Interact(coffer);
         await Wait.Ms(900, ct);
+    }
+
+    // ---------------- stuck ----------------
+
+    private const uint Return = 8;
+    private int returns;
+    private bool returning;
+
+    /// <summary>The way on can't be found: from the entrance first, then by starting the duty over or asking you. The step has to be looked at again afterwards.</summary>
+    private async Task Stuck(string reason, CancellationToken ct)
+    {
+        Ipc.StopMoving();
+        if (!Trial && board == null && mode != EntryMode.Novice && returns < cfg.StuckReturns)
+        {
+            returns++;
+            RunLog.Add($"{reason}. Going back to the entrance ({returns} of {cfg.StuckReturns})", LogKind.Warning);
+            WasStuck?.Invoke(reason);
+            if (await ToEntrance(ct))
+            {
+                if (Finished || GameUi.Dead) return;
+                // The shortcut may lead right back to where it was stuck, so the second time it walks.
+                if (returns == 1 && beaten.Count > 0) await TakeShortcut(ct);
+                repeatingSince = -1;
+                CarryOnAt(ResumeAt(path.Steps, GameUi.Position, furthest, Skip));
+                return;
+            }
+        }
+        await GiveUp(reason, ct);
+    }
+
+    /// <summary>This run can't go on by itself: starts the duty over when that's allowed, otherwise you get the controls.</summary>
+    private async Task GiveUp(string reason, CancellationToken ct)
+    {
+        Ipc.StopMoving();
+        // After the semicolon is what you could do about it, which nobody is asked to now.
+        if (!Trial && board == null && MayRestart()) throw new RunStopped(char.ToUpperInvariant(reason[0]) + reason[1..].Split(';')[0]);
+        hold(reason);
+        await Wait.Ticks(1, ct);                                         // holds here, so nothing more is sent while you have the controls
+    }
+
+    /// <summary>The game's own Return, which inside a duty goes to its starting point. It can't be used in a fight, and then not again for a while.</summary>
+    private async Task<bool> ToEntrance(CancellationToken ct)
+    {
+        await OutOfCombat(ct);
+        if (GameUi.Dead || Finished) return true;
+        // A question that's already open isn't the one about going back.
+        if (!await Wait.For(() => GameUi.Ready && !GameUi.IsReady("SelectYesno"), 10_000, ct)) return false;
+        if (!GameUi.CanUseGeneralAction(Return)) { RunLog.Add("Return can't be used right now", LogKind.Warning); return false; }
+        status("Stuck, going back to the entrance");
+        var from = GameUi.Position;
+        var home = Services.Data.GetExcelSheet<Lumina.Excel.Sheets.Addon>().GetRowOrDefault(117)?.Text.ExtractText() ?? "";
+        long end = Pause.Now + 45_000, next = 0;
+        returning = true;                                                // attacking would interrupt the cast
+        try
+        {
+            while (Pause.Now < end)
+            {
+                if (GameUi.Dead || Finished) return true;
+                if (GameUi.Loading || Vector3.Distance(GameUi.Position, from) > 15)
+                {
+                    await Wait.Must(() => GameUi.Ready || Finished, 60_000, "Couldn't move after going back to the entrance", ct);
+                    await Wait.Ms(1500, ct);
+                    return true;
+                }
+                if (GameUi.InCombat) { returning = false; await OutOfCombat(ct); from = GameUi.Position; returning = true; continue; }
+                if (GameUi.IsReady("SelectYesno"))
+                {
+                    if (home.Length > 0 && GameUi.Question().Contains(home, StringComparison.OrdinalIgnoreCase)) { GameUi.YesNo(false); return false; }
+                    GameUi.YesNo(true);
+                    next = Pause.Now + 8000;
+                }
+                else if (Pause.Now > next && GameUi.Ready && GameUi.CanUseGeneralAction(Return))
+                {
+                    GameUi.UseGeneralAction(Return);
+                    next = Pause.Now + 8000;
+                }
+                await Wait.Ms(250, ct);
+            }
+        }
+        finally { returning = false; }
+        RunLog.Add("Going back to the entrance didn't work", LogKind.Warning);
+        return false;
     }
 
     // ---------------- deaths ----------------

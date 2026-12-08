@@ -65,6 +65,9 @@ public sealed class Profile
 }
 
 [Serializable]
+/// <summary>What to do when a run is stuck for good. Restarting counts as a failed run.</summary>
+public enum StuckMode { Restart, Pause }
+
 public sealed class PlaylistEntry
 {
     public uint Duty { get; set; }
@@ -211,6 +214,9 @@ public sealed class Configuration : IPluginConfiguration
     public int MinFreeSlots { get; set; } = 5;
     /// <summary>How often a run that ended early is tried again before the runs stop. In a row: a finished run starts the count over.</summary>
     public int RetryRuns { get; set; } = 2;
+    /// <summary>How often in one run it goes back to the entrance when it's stuck, before giving up on that run.</summary>
+    public int StuckReturns { get; set; } = 2;
+    public StuckMode WhenStuck { get; set; } = StuckMode.Restart;
     /// <summary>Dying more often than this ends the run.</summary>
     public int MaxDeaths { get; set; } = 3;
     public AtEnd AtEnd { get; set; } = AtEnd.Nothing;
@@ -225,6 +231,8 @@ public sealed class Configuration : IPluginConfiguration
     public string NotifyUser { get; set; } = "";
     public bool NotifyEnded { get; set; } = true;
     public bool NotifyPaused { get; set; } = true;
+    /// <summary>When a run failed or was stuck and the duty is started over.</summary>
+    public bool NotifyRetry { get; set; } = true;
     /// <summary>Hand you the controls when a GM is close by or writes to you.</summary>
     public bool PauseOnGm { get; set; } = true;
     public bool PauseOnTell { get; set; }

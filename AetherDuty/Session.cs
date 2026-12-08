@@ -110,8 +110,8 @@ public sealed class Session : IDisposable
     {
         if (!Unattended) return;
         var kind = message.LogKind;
-        if (cfg.PauseOnGm && kind.ToString().StartsWith("Gm", StringComparison.Ordinal)) Hold("a GM is talking to you");
-        else if (cfg.PauseOnTell && kind == Dalamud.Game.Text.XivChatType.TellIncoming) Hold("someone sent you a tell");
+        if (cfg.PauseOnGm && kind.ToString().StartsWith("Gm", StringComparison.Ordinal)) Hold("a GM is talking to you", trouble: false);
+        else if (cfg.PauseOnTell && kind == Dalamud.Game.Text.XivChatType.TellIncoming) Hold("someone sent you a tell", trouble: false);
     }
 
     /// <summary>A GM standing next to you. Once for each visit, so Resume isn't undone right away.</summary>
@@ -121,7 +121,7 @@ public sealed class Session : IDisposable
         nextLook = Environment.TickCount64 + 2000;
         var me = Services.ObjectTable.LocalPlayer;
         bool here = me != null && Services.ObjectTable.Any(o => o is Dalamud.Game.ClientState.Objects.SubKinds.IPlayerCharacter p && p.GameObjectId != me.GameObjectId && IsGm(p.OnlineStatus.RowId));
-        if (here && !gmSeen && Unattended) Hold("a GM is nearby");
+        if (here && !gmSeen && Unattended) Hold("a GM is nearby", trouble: false);
         gmSeen = here;
     }
 
@@ -308,7 +308,8 @@ public sealed class Session : IDisposable
         if (Checks() is { Count: > 0 } p) { endFix = p[0].Fix; Finish(p[0].Text, failed: true); return; }
         RunsDone = Desynthesized = TurnedIn = entry = entryRuns = failedRuns = deaths = 0;
         ran.Clear();
-        startedAt = DateTime.Now;
+        startedAt = runBegan = DateTime.Now;
+        incident = null;
         (gilAtStart, sealsAtStart) = (Inventory.Gil, Seals.Held);
         var inside = GameUi.InDuty ? Inside() : null;
         if (GameUi.InDuty && inside == null) { Finish("You're in a different duty. Leave it, or pick it here to carry on from where you are", failed: true); return; }
@@ -336,7 +337,8 @@ public sealed class Session : IDisposable
     }
 
     /// <summary>Hands you the controls until Resume. Nothing is lost: the run, its counts and its time limits all wait.</summary>
-    public void Hold(string reason = "")
+    /// <param name="trouble">Something went wrong, so the log of this run is kept.</param>
+    public void Hold(string reason = "", bool trouble = true)
     {
         if (!Running || Pause.On) return;
         Pause.Set(true);
@@ -346,6 +348,7 @@ public sealed class Session : IDisposable
         RunLog.Add(reason.Length > 0 ? "Paused: " + reason : "Paused", reason.Length > 0 ? LogKind.Warning : LogKind.Info);
         if (reason.Length == 0) return;
         Report.Capture(Current, Runner);
+        if (trouble) Keep($"Paused: {reason}");
         Services.Chat.PrintError($"[AetherDuty] Paused: {reason}. Fix it by hand, then press Resume. To report it, type /aed report");
         if (cfg.SoundAtEnd) Sounds.Play(cfg.SoundFile);
         if (cfg.NotifyPaused) Notify.Send(cfg, $"Paused{(Current != null ? " in " + Current.Name : "")}: {reason}. It waits for you.");
@@ -534,10 +537,28 @@ public sealed class Session : IDisposable
             RouteProgress = (float)(runner?.Index ?? 0) / Math.Max(1, route.File.Steps.Count);
         }, reason =>
         {
-            if (!Testing && runner != null && Current != null) Trouble.Add(TroubleKind.Stuck, Current.Name, route.File.FileName, runner.Index, StepName(runner, runner.Index));
+            NoteStuck();
             Hold(reason);
-        });
+        })
+        {
+            Trial = Testing,
+            MayRestart = () => cfg.WhenStuck == StuckMode.Restart && failures < cfg.RetryRuns && !WithOthers(mode),
+            WasStuck = reason =>
+            {
+                NoteStuck();
+                Report.Capture(Current, runner);
+                Keep(char.ToUpperInvariant(reason[0]) + reason[1..] + ". Going back to the entrance");
+            },
+        };
+
+        void NoteStuck()
+        {
+            if (!Testing && runner != null && Current != null) Trouble.Add(TroubleKind.Stuck, Current.Name, route.File.FileName, runner.Index, StepName(runner, runner.Index));
+        }
     }
+
+    /// <summary>Leaving would let other players down.</summary>
+    private static bool WithOthers(EntryMode mode) => mode == EntryMode.DutyFinder || (mode is EntryMode.Unsynced or EntryMode.Variant && Party.Size > 1);
 
     private static string StepName(PathRunner runner, int index) => index >= 0 && index < runner.Steps.Count ? runner.Steps[index].Name : "";
 
@@ -549,7 +570,12 @@ public sealed class Session : IDisposable
         bool runs = !Testing;
         Pause.Set(false);
         PauseReason = "";
-        if (failed) Report.Capture(Current, Runner);                     // before everything is let go
+        if (failed)
+        {
+            Report.Capture(Current, Runner);                             // before everything is let go
+            Keep(end);
+        }
+        if (runs) EndOf(failed ? "The runs stopped" : "You stopped it");
         LetGo();
         OnBreak = false;
         breakUntil = 0;
@@ -564,6 +590,44 @@ public sealed class Session : IDisposable
         GiveBack();
         Finish(end, failed);
         if (runs) Summarize(end, failed);
+    }
+
+    // ---------------- runs with trouble ----------------
+
+    public Incidents Incidents { get; } = Incidents.Load();
+    /// <summary>When the runs were started, for what belongs to them.</summary>
+    public DateTime StartedAt => startedAt;
+    private Incident? incident;
+    private DateTime runBegan;
+
+    /// <summary>Saves this run's log with what just went wrong, for sharing it later.</summary>
+    private void Keep(string what)
+    {
+        if (Testing) return;
+        incident ??= Incidents.New(Current?.Name ?? "Between runs");
+        incident.Events.Add(Privacy.Clean($"{DateTime.Now:HH:mm} {what}"));
+        Write(incident, always: true);
+    }
+
+    /// <summary>The run is over. If it had trouble, its log gets the rest, as long as that doesn't push out the beginning.</summary>
+    private void EndOf(string outcome)
+    {
+        if (incident == null) return;
+        incident.Outcome = outcome;
+        Write(incident, always: false);
+        incident = null;
+    }
+
+    private void Write(Incident i, bool always)
+    {
+        string? text = null;
+        try
+        {
+            var (log, whole) = Report.ForRun(i, Report.Summary(cfg, this, catalog), runBegan);
+            if (always || whole) text = log;
+        }
+        catch (Exception ex) { RunLog.Add(ex, "Putting together the log of this run failed"); }
+        Incidents.Save(i, text);
     }
 
     // ---------------- what it came to ----------------
@@ -605,7 +669,7 @@ public sealed class Session : IDisposable
             Last.Save();
             int items = Last.Loot.Values.Sum();
             if (RunsDone + failedRuns > 0)
-                Services.Chat.Print($"[AetherDuty] {Count(RunsDone)} in {Estimate.Time(Last.Seconds)}, {items:N0} item{(items == 1 ? "" : "s")} picked up. Type /aed to see the summary");
+                Services.Chat.Print($"[AetherDuty] {Count(RunsDone)} in {Estimate.Time(Last.Seconds)}, {items:N0} item{(items == 1 ? "" : "s")} picked up{(Incidents.Since(startedAt).Count is > 0 and var bad ? $". {Count(bad)} had trouble, and the log is saved" : "")}. Type /aed to see the summary");
             // Not when you pressed Stop: you're there.
             if (cfg.NotifyEnded && end != "Stopped")
                 Notify.Send(cfg, $"{(failed ? "The runs ended early" : "The runs are done")}: {end}.\n{Count(RunsDone)} in {Estimate.Time(Last.Seconds)}{(failedRuns > 0 ? $", {failedRuns} failed" : "")}, {items:N0} item{(items == 1 ? "" : "s")} picked up.");
@@ -839,6 +903,7 @@ public sealed class Session : IDisposable
     {
         RouteProgress = 0;
         dutyComplete = false;
+        runBegan = DateTime.Now;
         if (inside) Status = $"Carrying on in {d.Name}";
         else
         {
@@ -862,6 +927,9 @@ public sealed class Session : IDisposable
             failures++;
             RunLog.Add($"{ex.Message}. Trying {d.Name} again ({failures} of {cfg.RetryRuns})", LogKind.Warning);
             Report.Capture(Current, Runner);
+            Keep(ex.Message);
+            EndOf($"Left and started over ({failures} of {cfg.RetryRuns})");
+            if (cfg.NotifyRetry) Notify.Send(cfg, $"{d.Name}: {ex.Message}. Leaving and starting it over ({failures} of {cfg.RetryRuns}). The log of this run is saved under History.");
         }
         catch (RunStopped ex) { result = ex.Message; throw; }
         finally
@@ -885,6 +953,7 @@ public sealed class Session : IDisposable
             return false;
         }
         failures = 0;
+        EndOf("Finished anyway");
         if (!inside) RunTimes.Add(Took());                               // only whole runs say how long one takes
 
         await roller.Finish(s => Status = s, ct);

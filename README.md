@@ -42,8 +42,9 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
 - **The Crucible:** choose the degree and the team, or leave both as you set them in the game. It picks who fights, rests, shops
   with the board's tokens and uses items. It can also bring your lowest ranks along to level them. List the gear, items and
   familiars you want first or never. It never erases a suspended board.
-- **Pausing:** take over whenever you like. Resume carries on from where you're standing. If it gets stuck, it pauses and
-  says why.
+- **Pausing:** take over whenever you like. Resume carries on from where you're standing.
+- **Getting stuck:** it looks for another path first, then goes back to the entrance and tries again from there. If that doesn't
+  help, it leaves and starts the duty over, or pauses if you prefer. With other players it always pauses instead of leaving.
 - **Loot:** drops for each boss and coffer, with chances where they're known. Keep an item, or stop after a number of them.
 - **Find an item:** search every duty's loot, and **Farm this** picks the duty and sets the goal. Each goal shows roughly how many
   runs and how much time it still takes.
@@ -87,6 +88,9 @@ Press the bug icon at the top of the window, or type `/aed report`. Say what hap
 paste it wherever you want to send it. Two more buttons also open a new GitHub post or #duty-discussion on the Aether Plugins
 Discord. The report leaves out your character's name, your Windows user name and what
 you typed into settings. The page shows everything that's copied before you send it.
+
+Weren't there when it happened? The log of every run that had trouble is saved, up to the last 40. Find the run in the summary or
+on **History** and press **Copy log**. The same things are left out.
 
 ## Routes
 
