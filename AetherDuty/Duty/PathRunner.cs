@@ -390,13 +390,19 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         if (at < 0 || at >= steps.Count || Vector3.Distance(steps[at].Position, was) > 20) return at;
         // Walking into a way out and then waiting for the other side to load: being moved is what the route wanted, even when the
         // steps after it are far off, as on another floor.
-        // Not when it took you back to where an earlier step is.
-        if (steps[at].Name is "MoveTo" or "Jump" or "AutoMoveFor" && !again(steps[at]) && Far(at) > 20
-            && !Enumerable.Range(0, at).Any(i => steps[i].HasPosition && !skip(steps[i]) && Far(i) < 20))
+        // Only a map change moves you more than 8 yalms at once (a run or knockback has to go past 30 to count). Not when it took you
+        // back to an earlier step: that's when one is nearer than the first step after the wait.
+        if (steps[at].Name is "MoveTo" or "Jump" or "AutoMoveFor" && !again(steps[at]) && Far(at) > 8)
             for (int i = at + 1; i < steps.Count; i++)
             {
                 if (skip(steps[i])) continue;
-                if (steps[i].Name == "WaitFor" && steps[i].Arg(0).ToLowerInvariant() is "isready" or "ready") return i;
+                if (steps[i].Name == "WaitFor" && steps[i].Arg(0).ToLowerInvariant() is "isready" or "ready")
+                {
+                    int next = Enumerable.Range(i + 1, steps.Count - i - 1).FirstOrDefault(k => steps[k].HasPosition && !skip(steps[k]), -1);
+                    float ahead = next >= 0 ? Far(next) : float.MaxValue;
+                    bool back = Enumerable.Range(0, at).Any(k => steps[k].HasPosition && !skip(steps[k]) && Far(k) < 20 && Far(k) < ahead);
+                    if (!back) return i;
+                }
                 break;
             }
         int to = at, choice = -1;
