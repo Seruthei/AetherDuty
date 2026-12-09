@@ -3,6 +3,8 @@
 A Dalamud plugin for Final Fantasy XIV that runs duties on a loop. It shows each dungeon's loot table, keeps the items you
 pick safe from desynthesis, Grand Company turn-ins and discarding, and stops once you have as many as you want.
 
+**[Join the Discord](https://discord.gg/UsTnrZvrsK)** for help, update news, bug reports and ideas.
+
 > **Early version.** Much of this hasn't been tested in the game yet, so stay nearby while it runs. Desynthesis, turn-ins,
 > selling cards and discarding get rid of items for good. They're switched off until you turn them on.
 
