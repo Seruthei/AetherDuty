@@ -388,6 +388,17 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
     {
         float Far(int i) => Vector3.Distance(steps[i].Position, me);
         if (at < 0 || at >= steps.Count || Vector3.Distance(steps[at].Position, was) > 20) return at;
+        // Walking into a way out and then waiting for the other side to load: being moved is what the route wanted, even when the
+        // steps after it are far off, as on another floor.
+        // Not when it took you back to where an earlier step is.
+        if (steps[at].Name is "MoveTo" or "Jump" or "AutoMoveFor" && !again(steps[at]) && Far(at) > 20
+            && !Enumerable.Range(0, at).Any(i => steps[i].HasPosition && !skip(steps[i]) && Far(i) < 20))
+            for (int i = at + 1; i < steps.Count; i++)
+            {
+                if (skip(steps[i])) continue;
+                if (steps[i].Name == "WaitFor" && steps[i].Arg(0).ToLowerInvariant() is "isready" or "ready") return i;
+                break;
+            }
         int to = at, choice = -1;
         for (int i = at, seen = 0; i < steps.Count && seen < 6; i++)
         {
