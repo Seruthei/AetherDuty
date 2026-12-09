@@ -141,6 +141,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
             over = true;
             return;
         }
+        Connection.Check();                                              // logged out isn't the same as having left
         if (!GameUi.InDuty && !GameUi.Loading) throw new RunStopped("Left the duty before it was finished");
         if (GameUi.Dead) { await Recover(ct); return; }
         dying = false;

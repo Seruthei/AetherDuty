@@ -17,7 +17,7 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
 - BossMod or BossMod Reborn, which moves, dodges and attacks
 - Optional:
   - Wrath Combo or Rotation Solver: attacks instead of BossMod
-  - Lifestream: travels to your Grand Company, inns and houses, and between characters
+  - Lifestream: travels to your Grand Company, inns and houses, and between characters, and logs back in after a lost connection
   - AutoRetainer: looks after your other characters, and your retainers if you don't want AetherDuty to do that
   - Gearsetter: knows which gear is an upgrade, so it can be kept or put on
   - Stylist: chooses your best gear instead of the game
@@ -37,7 +37,7 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
 
 ## What it does
 
-- **Running:** one duty, a playlist, or leveling that picks the dungeon with the most EXP for your job.
+- **Running:** one duty, a playlist, or leveling that picks the dungeon with the most EXP for your job and gear.
 - **EXP:** compares what the dungeons your job can do give, and about how many runs the next level takes. It counts the
   bonuses you have active, like the Armoury Bonus, rested EXP, earrings, food and Free Company buffs. History and the summary show
   what you really got, and how much of it came from bonuses.
@@ -76,6 +76,7 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
   every unlock from a duty, every piece stored, or the Blue Mage spells you picked.
 - **Failed runs:** a run has failed after a number of deaths you choose. It then leaves and tries again, as often as you choose,
   before stopping.
+- **Lost connection:** logs back in on the same character with Lifestream, then carries on in the duty or starts the next run.
 - **When it's done:** play a sound, log out, close the game, shut down the PC, or hand over to AutoRetainer.
 - **Summary:** when you come back, one card shows the runs, the time, gil, seals and everything you picked up.
 - **Before you start:** anything in the way is listed with a button that fixes it or takes you to the setting.

@@ -32,6 +32,8 @@ public sealed class Session : IDisposable
 
     /// <summary>Dungeons no Trust party could be made for, until a run has given the members experience.</summary>
     private readonly HashSet<uint> partyless = [];
+    /// <summary>Dungeons Duty Support wouldn't start, with your item level then. Passed over until your gear is better.</summary>
+    private readonly Dictionary<uint, int> refused = [];
 
     public GoalTracker Goals { get; }
     public History History { get; }
@@ -80,6 +82,7 @@ public sealed class Session : IDisposable
         Goals = new GoalTracker(cfg);
         roller = new Roller(cfg);
         Services.DutyState.DutyCompleted += OnCompleted;
+        Services.ClientState.Logout += Connection.OnLogout;
         Services.Chat.ChatMessage += OnChat;
         Services.Chat.LogMessage += OnLog;
         Seals.Arrived = () => Goals.Tick(force: true, counting: false);
@@ -89,6 +92,7 @@ public sealed class Session : IDisposable
     {
         disposed = true;
         Services.DutyState.DutyCompleted -= OnCompleted;
+        Services.ClientState.Logout -= Connection.OnLogout;
         Services.Chat.ChatMessage -= OnChat;
         Services.Chat.LogMessage -= OnLog;
         Seals.Arrived = null;
@@ -285,7 +289,8 @@ public sealed class Session : IDisposable
             case PlayMode.Leveling:
                 if (Services.PlayerState.Level >= MaxLevel()) return (null, default, $"This job reached level {Services.PlayerState.Level}");
                 catalog.CheckCharacter();
-                var level = catalog.ForLeveling(partyless);
+                int gear = Inventory.EquippedItemLevel();
+                var level = catalog.ForLeveling([.. partyless, .. refused.Where(r => gear <= r.Value).Select(r => r.Key)]);
                 return (level, level == null ? default : catalog.LevelingWay(level), "There's no dungeon left your job can run for leveling");
             default:
                 return cfg.Runs > 0 && RunsDone >= cfg.Runs ? (null, default, $"Finished {Count(RunsDone)}") : (catalog.Selected, cfg.Entry, "No duty is picked");
@@ -333,6 +338,7 @@ public sealed class Session : IDisposable
         StopAfterRun = Failed = false;
         RunTimes.Clear();
         partyless.Clear();
+        refused.Clear();
         Elapsed.Restart();
         Goals.Start();
         protection.Start();
@@ -340,6 +346,7 @@ public sealed class Session : IDisposable
         Retainers.Start();
         Shopping.Start();
         OtherCharacters.Start(cfg);
+        Connection.Start();
         Storage.Start();
         Cards.Start();
         TurnIn.Start();
@@ -760,52 +767,73 @@ public sealed class Session : IDisposable
         // Put back whatever BossMod preset was on before.
         var preset = Ipc.ActivePreset();
         string end = "Stopped";
-        bool failed = false, finished = false, asked = mine != null;
+        bool failed = false, finished = false, asked = mine != null, back = false;
         try
         {
-            if (inside is { } here)
+            try
             {
-                Current = here.Duty;
-                KeepLog();
-                protection.Add(here.Duty.Id);
-                if (await Once(here.Duty, catalog.RouteFor(here.Duty) ?? throw new RunStopped("There's no route for this duty"), here.Mode, true, ct)) await Done(ct);
+                if (inside is { } here) await CarryOn(here, ct);
+                else await Commands(cfg.CommandsAtStart, ct);
             }
-            else await Commands(cfg.CommandsAtStart, ct);
+            catch (LoggedOut ex) { await AfterLogout(ex.Message, ct); back = true; }
 
             while (true)
             {
-                // Everything below is about the character the runs started on.
-                if (!OtherCharacters.Home) throw new RunStopped("You're not on the character the runs started on");
-                Travel.Tickets = cfg.UseTickets;
-                Goals.Tick(force: true);
-                if ((Goals.Reached() ?? Reached()) is { } met) { end = met; break; }
-                if (StopAfterRun) { end = $"Stopped after {Count(RunsDone)}"; break; }
-                if (BreakWanted) { await Break(ct); continue; }
-                if (Inventory.FreeSlots() < cfg.MinFreeSlots) throw new RunStopped($"Only {Inventory.FreeSlots()} bag slots are free");
-                var next = Next();
-                if (next.Duty is not { } d) { end = next.Over; break; }
-                // A playlist can change while it runs, and leveling picks for itself, so each duty is checked again.
-                if (Problems(d, next.Mode).FirstOrDefault() is { } problem) { endFix = problem.Fix; throw new RunStopped(problem.Text); }
-
-                Current = d;
-                KeepLog();
-                await Prepare(ct);
-                // Command missions start in the barracks and the Crucible at Lauda, so going anywhere else first would be a detour.
-                bool place = next.Mode is not (EntryMode.Squadron or EntryMode.Crucible);
-                if (place) await ToWaitingPlace(ct);
-                if (RunsDone > 0 && cfg.WaitBetween > 0) { Status = $"Waiting {cfg.WaitBetween} seconds"; await Wait.Ms(cfg.WaitBetween * 1000, ct); }
-                await Upkeep.Supplies(cfg, s => Status = s, ct);
-                protection.Add(d.Id);
-                try { if (!await Once(d, catalog.RouteFor(d)!, next.Mode, false, ct)) continue; }
-                catch (NoTrustParty ex)
+                try
                 {
-                    if (cfg.Mode != PlayMode.Leveling) throw new RunStopped(ex.Message);
-                    RunLog.Add(ex.Message + ". Trying a lower dungeon", LogKind.Warning);
-                    partyless.Add(d.Id);
-                    continue;
+                    // Logged back in: the game may have put you back in the duty.
+                    if (back)
+                    {
+                        back = false;
+                        if (GameUi.InDuty)
+                        {
+                            if (Inside() is { } again) await CarryOn(again, ct);
+                            else { Status = "Leaving"; await Entrance.Leave(ct, evenDown: true); }
+                            continue;
+                        }
+                    }
+                    // Everything below is about the character the runs started on.
+                    if (!OtherCharacters.Home) throw new RunStopped("You're not on the character the runs started on");
+                    Travel.Tickets = cfg.UseTickets;
+                    Goals.Tick(force: true);
+                    if ((Goals.Reached() ?? Reached()) is { } met) { end = met; break; }
+                    if (StopAfterRun) { end = $"Stopped after {Count(RunsDone)}"; break; }
+                    if (BreakWanted) { await Break(ct); continue; }
+                    if (Inventory.FreeSlots() < cfg.MinFreeSlots) throw new RunStopped($"Only {Inventory.FreeSlots()} bag slots are free");
+                    var next = Next();
+                    if (next.Duty is not { } d) { end = next.Over; break; }
+                    // A playlist can change while it runs, and leveling picks for itself, so each duty is checked again.
+                    if (Problems(d, next.Mode).FirstOrDefault() is { } problem) { endFix = problem.Fix; throw new RunStopped(problem.Text); }
+
+                    Current = d;
+                    KeepLog();
+                    await Prepare(ct);
+                    // Command missions start in the barracks and the Crucible at Lauda, so going anywhere else first would be a detour.
+                    bool place = next.Mode is not (EntryMode.Squadron or EntryMode.Crucible);
+                    if (place) await ToWaitingPlace(ct);
+                    if (RunsDone > 0 && cfg.WaitBetween > 0) { Status = $"Waiting {cfg.WaitBetween} seconds"; await Wait.Ms(cfg.WaitBetween * 1000, ct); }
+                    await Upkeep.Supplies(cfg, s => Status = s, ct);
+                    protection.Add(d.Id);
+                    try { if (!await Once(d, catalog.RouteFor(d)!, next.Mode, false, ct)) continue; }
+                    catch (NoTrustParty ex)
+                    {
+                        if (cfg.Mode != PlayMode.Leveling) throw new RunStopped(ex.Message);
+                        RunLog.Add(ex.Message + ". Trying a lower dungeon", LogKind.Warning);
+                        partyless.Add(d.Id);
+                        continue;
+                    }
+                    catch (SupportRefused ex)
+                    {
+                        if (cfg.Mode != PlayMode.Leveling) throw new RunStopped(ex.Message);
+                        // Until your gear gets better: most likely the game counts your item level lower than AetherDuty does.
+                        refused[d.Id] = Inventory.EquippedItemLevel();
+                        RunLog.Add($"{ex.Message}. Your item level is {refused[d.Id]} by AetherDuty's count and {d.Name} needs {d.ItemLevel}. Trying a lower dungeon until your gear gets better", LogKind.Warning);
+                        continue;
+                    }
+                    partyless.Clear();
+                    await Done(ct);
                 }
-                partyless.Clear();
-                await Done(ct);
+                catch (LoggedOut ex) { await AfterLogout(ex.Message, ct); back = true; }
             }
             await ToWaitingPlace(ct);
             if (!StopAfterRun) await Commands(cfg.CommandsAtEnd, ct);
@@ -813,6 +841,7 @@ public sealed class Session : IDisposable
         }
         catch (OperationCanceledException) { }
         catch (RunStopped ex) { end = ex.Message; failed = true; }
+        catch (LoggedOut ex) { end = ex.Message; failed = true; }
         catch (Exception ex)
         {
             RunLog.Add(ex, "Run failed");
@@ -821,12 +850,31 @@ public sealed class Session : IDisposable
         }
         finally
         {
+            Connection.Stop();                                           // logging out at the end is on purpose
             Close(preset, end, failed);
             protection.Rest();
             if (cfg.SoundAtEnd && (finished || failed)) Sounds.Play(cfg.SoundFile);
         }
         // Not when you pressed Stop or Finish run, not when something went wrong, and not when another plugin asked: it may have more to do.
         if (finished && !StopAfterRun && !asked) await Leave(cfg.AtEnd);
+    }
+
+    /// <summary>Carries on in the duty you're standing in, from where you are.</summary>
+    private async Task CarryOn((DutyInfo Duty, EntryMode Mode) here, CancellationToken ct)
+    {
+        Current = here.Duty;
+        KeepLog();
+        protection.Add(here.Duty.Id);
+        if (await Once(here.Duty, catalog.RouteFor(here.Duty) ?? throw new RunStopped("There's no route for this duty"), here.Mode, true, ct)) await Done(ct);
+    }
+
+    /// <summary>The game logged out in the middle of the runs. Logs back in, or ends the runs with why it couldn't.</summary>
+    private async Task AfterLogout(string lost, CancellationToken ct)
+    {
+        Keep(lost);
+        var problem = Connection.Problem(cfg);
+        if (cfg.NotifyRetry) Notify.Send(cfg, problem == null ? $"{lost}. Logging back in." : $"{lost}, and {problem}. The runs stopped.");
+        await Connection.LogBackIn(cfg, lost, s => Status = s, ct);
     }
 
     private async Task ToWaitingPlace(CancellationToken ct)
@@ -949,6 +997,7 @@ public sealed class Session : IDisposable
         meter = new ExpMeter();
         var runner = Walker(route, mode);
         string result = "Stopped";
+        bool lost = false;                                               // the game logged out: not the route's fault
         TimeSpan Took() => TimeSpan.FromMilliseconds(Pause.Now - began);
         try
         {
@@ -967,6 +1016,7 @@ public sealed class Session : IDisposable
             if (cfg.NotifyRetry) Notify.Send(cfg, $"{d.Name}: {ex.Message}. Leaving and starting it over ({failures} of {cfg.RetryRuns}). The log of this run is saved under History.");
         }
         catch (RunStopped ex) { result = ex.Message; throw; }
+        catch (LoggedOut ex) { result = ex.Message; lost = true; throw; }
         finally
         {
             long earned = Experience.Gained(expBefore, Experience.Now(), Experience.ToNext);
@@ -979,11 +1029,11 @@ public sealed class Session : IDisposable
                 Took().TotalSeconds, runner.Deaths, result)
                 { Exp = earned, Whole = !inside && result.Length == 0, Bonuses = bonuses });
             deaths += runner.Deaths;
-            if (result.Length > 0 && result != "Stopped") failedRuns++;      // "Stopped" is you pressing Stop
+            if (result.Length > 0 && result != "Stopped" && !lost) failedRuns++;      // "Stopped" is you pressing Stop
             if (!ran.Contains(d.Name)) ran.Add(d.Name);
             Trouble.Ran(route.File.FileName);
             foreach (int at in runner.DiedAt) Trouble.Add(TroubleKind.Death, d.Name, route.File.FileName, at, StepName(runner, at));
-            if (result.Length > 0 && result != "Stopped") Trouble.Add(TroubleKind.Failed, d.Name, route.File.FileName, runner.Index, StepName(runner, runner.Index));
+            if (result.Length > 0 && result != "Stopped" && !lost) Trouble.Add(TroubleKind.Failed, d.Name, route.File.FileName, runner.Index, StepName(runner, runner.Index));
         }
         if (result.Length > 0)
         {

@@ -65,21 +65,49 @@ internal static unsafe class Inventory
         return false;
     }
 
+    /// <summary>
+    /// What an item counts for in your average, as the character screen counts it. The earrings and rings anyone can wear
+    /// from level 1 (Halone's Earring 690, Azeyma's, Neophyte's Ring and so on) grow with you: they count as the item level
+    /// your level is synced to, never more than their own.
+    /// </summary>
+    internal static int Counted(Item item, int level)
+    {
+        int lv = (int)item.LevelItem.RowId;
+        if (item.LevelEquip != 1 || level <= 0) return lv;
+        var sync = (int)(Services.Data.GetExcelSheet<ParamGrow>().GetRowOrDefault((uint)level)?.ItemLevelSync ?? 0);
+        return sync > 0 ? System.Math.Min(lv, sync) : lv;
+    }
+
     /// <summary>Average item level of what you're wearing. A main hand with nothing in the off hand counts twice.</summary>
     public static int EquippedItemLevel()
     {
         var sheet = Services.Data.GetExcelSheet<Item>();
-        int sum = 0, main = 0;
+        int sum = 0, main = 0, level = Services.PlayerState.Level;
         bool off = false;
         foreach (var i in Read([InventoryType.EquippedItems]))
         {
             if (i.Slot is 5 or 13 || sheet.GetRowOrDefault(i.ItemId) is not { } item) continue;   // old belt slot, soul crystal
-            int lv = (int)item.LevelItem.RowId;
+            int lv = Counted(item, level);
             sum += lv;
             if (i.Slot == 0) main = lv;
             if (i.Slot == 1) off = true;
         }
         return (sum + (off ? 0 : main)) / 12;
+    }
+
+    /// <summary>Each worn item with its slot number and item level, for checking the average by hand.</summary>
+    public static List<string> EquippedLevels()
+    {
+        var sheet = Services.Data.GetExcelSheet<Item>();
+        var list = new List<string>();
+        int level = Services.PlayerState.Level;
+        foreach (var i in Read([InventoryType.EquippedItems]))
+        {
+            if (sheet.GetRowOrDefault(i.ItemId) is not { } item) { list.Add($"{i.Slot}: item {i.ItemId} not in the game's data"); continue; }
+            int counted = Counted(item, level), own = (int)item.LevelItem.RowId;
+            list.Add($"{i.Slot}: {item.Name.ExtractText()} {counted}{(counted != own ? $" (grows with you, up to {own})" : "")}{(i.Slot is 5 or 13 ? ", not counted" : "")}");
+        }
+        return list;
     }
 
     public static long Gil => InventoryManager.Instance()->GetGil();

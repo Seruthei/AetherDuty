@@ -12,6 +12,9 @@ namespace AetherDuty.Duty;
 /// <summary>No Trust party can be made for a duty. Leveling tries a lower one instead.</summary>
 internal sealed class NoTrustParty(string message) : System.Exception(message);
 
+/// <summary>Duty Support didn't start a dungeon it lists. Leveling tries a lower one instead.</summary>
+internal sealed class SupportRefused(string message) : System.Exception(message);
+
 /// <summary>Registering with a Trust party.</summary>
 internal static class Trust
 {

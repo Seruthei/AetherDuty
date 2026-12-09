@@ -46,6 +46,7 @@ internal static class Wait
     public static async Task Ticks(int n, CancellationToken ct)
     {
         await Services.Framework.DelayTicks(n, ct);
+        Connection.Check();
         if (!Pause.On) return;
         while (Pause.On) await Services.Framework.DelayTicks(1, ct);
         ct.ThrowIfCancellationRequested();

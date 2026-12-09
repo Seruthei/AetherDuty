@@ -97,6 +97,26 @@ internal static unsafe class GameUi
         return true;
     }
 
+    /// <summary>Clicks the button of a window that has just one, like the game's message boxes. False when it doesn't.</summary>
+    public static bool ClickOnlyButton(string window)
+    {
+        if (!IsReady(window)) return false;
+        var a = Get(window);
+        AtkComponentButton* only = null;
+        for (var i = 0; i < a->UldManager.NodeListCount; i++)
+        {
+            var node = a->UldManager.NodeList[i];
+            if (node == null || !node->IsVisible() || (ushort)node->Type < 1000) continue;
+            var c = ((AtkComponentNode*)node)->Component;
+            if (c == null || c->GetComponentType() != ComponentType.Button) continue;
+            if (only != null) return false;
+            only = (AtkComponentButton*)c;
+        }
+        if (only == null || !only->IsEnabled) return false;
+        only->ClickAddonButton(a);
+        return true;
+    }
+
     /// <summary>Sends a window an event one of its visible parts is waiting for. False when none is.</summary>
     public static bool Press(string window, AtkEventType type, uint param)
     {

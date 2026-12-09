@@ -219,6 +219,8 @@ public sealed class Configuration : IPluginConfiguration
     public StuckMode WhenStuck { get; set; } = StuckMode.Restart;
     /// <summary>Dying more often than this ends the run.</summary>
     public int MaxDeaths { get; set; } = 3;
+    /// <summary>Log back in with Lifestream when the game loses its connection, and carry on.</summary>
+    public bool Reconnect { get; set; } = true;
     public AtEnd AtEnd { get; set; } = AtEnd.Nothing;
     public bool SoundAtEnd { get; set; } = true;
     /// <summary>A .wav file. Empty = one of the game's sounds.</summary>

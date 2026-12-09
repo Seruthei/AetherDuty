@@ -377,6 +377,14 @@ public sealed class MainWindow : AppWindow
         Widgets.Heading(d.Name, 1.6f, Theme.Text);
         ImGui.SetCursorScreenPos(p + Theme.Px(18, 88));
         Widgets.Pill($"Level {d.Level}", Theme.Text);
+        if (d.ItemLevel > 0 && Services.PlayerState.IsLoaded)
+        {
+            int mine = Inventory.EquippedItemLevel();
+            ImGui.SameLine();
+            Widgets.Pill($"Item level {mine} of {d.ItemLevel}", mine >= d.ItemLevel ? Theme.Good : Theme.Amber);
+            if (ImGui.IsItemHovered())
+                Widgets.Tooltip($"Yours is {mine}, counted from the gear you're wearing; {d.Name} needs {d.ItemLevel}. If yours isn't what your character screen says, please report it.\n\n" + string.Join("\n", Inventory.EquippedLevels()));
+        }
         if (d.DutySupport) { ImGui.SameLine(); Widgets.Pill("Duty Support", Theme.Teal); }
         if (d.Trust) { ImGui.SameLine(); Widgets.Pill("Trust", Theme.Blue); }
         if (d.Players > 4) { ImGui.SameLine(); Widgets.Pill($"{d.Players} players", Theme.Amber); }
@@ -668,8 +676,9 @@ public sealed class MainWindow : AppWindow
     private void DrawDuties(float width)
     {
         var job = Services.PlayerState.IsLoaded ? Services.PlayerState.ClassJob.ValueNullable?.Abbreviation.ExtractText() : null;
+        itemLevel = job == null ? 0 : Inventory.EquippedItemLevel();
         Widgets.PageTitle("Duties", job == null ? "Log in to see what you can run."
-            : $"{catalog.CanRun} you can run now as level {Services.PlayerState.Level} {job}, item level {Inventory.EquippedItemLevel()}. Change job to see others.");
+            : $"{catalog.CanRun} you can run now as level {Services.PlayerState.Level} {job}, item level {itemLevel}. Change job to see others.");
         Widgets.Search("##dutysearch", ref dutySearch, "Search by name or level", Theme.Px(280));
         ImGui.SameLine();
         Widgets.ToggleRow("Only ones I can run now", ref onlyMine);
@@ -744,6 +753,9 @@ public sealed class MainWindow : AppWindow
         if (Widgets.Button("Clear filters", ButtonKind.Ghost, icon: FontAwesomeIcon.Times)) ClearFilters();
     }
 
+    /// <summary>Your item level, counted once per frame for the whole list.</summary>
+    private int itemLevel;
+
     private EntryMode WayInto(DutyInfo d) => way is { } w && d.Ways.Contains(w) ? w : catalog.WayFor(d);
 
     private void DutyRow(DutyInfo d, float width)
@@ -779,12 +791,19 @@ public sealed class MainWindow : AppWindow
         float y = p.Y + (size.Y - ImGui.GetTextLineHeight()) / 2;
         dl.AddText(new Vector2(p.X + 12, y), Theme.U32(Theme.TextFaint), d.Level.ToString());
         dl.AddText(new Vector2(p.X + 50, y), Theme.U32(fit.Ok ? Theme.Text : Theme.TextFaint), d.Name);
+        float free = p.X + width - Theme.Px(190);                       // the way in or what's missing is on the right
         if (d.Exp > 0 && d.Kind == DutyKind.Dungeon)
         {
             var exp = $"{Experience.Short(d.Exp)} EXP";
-            float x = p.X + width - Theme.Px(190) - ImGui.CalcTextSize(exp).X;
+            float x = free - ImGui.CalcTextSize(exp).X;
             // Not over a long name in a narrow window.
-            if (p.X + 62 + ImGui.CalcTextSize(d.Name).X < x) dl.AddText(new Vector2(x, y), Theme.U32(Theme.TextFaint), exp);
+            if (p.X + 62 + ImGui.CalcTextSize(d.Name).X < x) { dl.AddText(new Vector2(x, y), Theme.U32(Theme.TextFaint), exp); free = x - Theme.Px(16); }
+        }
+        if (d.ItemLevel > 0)
+        {
+            var il = $"iLv {d.ItemLevel}";
+            float x = free - ImGui.CalcTextSize(il).X;
+            if (p.X + 62 + ImGui.CalcTextSize(d.Name).X < x) dl.AddText(new Vector2(x, y), Theme.U32(itemLevel < d.ItemLevel ? Theme.Amber : Theme.TextFaint), il);
         }
         bool support = fit.Ok && WayInto(d) == EntryMode.DutySupport;
         var tag = fit.Ok ? Catalog.Label(WayInto(d)) : fit.Short;
@@ -922,6 +941,9 @@ public sealed class MainWindow : AppWindow
                         cfg.WhenStuck == StuckMode.Restart ? "Leaves and goes in again, which counts as a failed run. With other players, or when there are no tries left, it pauses instead." : null);
             form.Number("Deaths before a run has failed", cfg.MaxDeaths, v => cfg.MaxDeaths = v, 1, 20);
             form.Number("Try a failed run again", cfg.RetryRuns, v => cfg.RetryRuns = v, 0, 10, "This many times in a row, when a run fails or is stuck. A finished run starts the count over. 0 never tries again.");
+            form.Toggle("Log back in when the connection is lost", cfg.Reconnect, v => cfg.Reconnect = v,
+                        $"Clicks away the game's message and logs in on the same character with Lifestream, then carries on in the duty if the game puts you back in, or starts it over. Up to {Connection.MaxTimes} times while the runs go. It doesn't count as a failed run.");
+            if (cfg.Reconnect && !Ipc.LifestreamInstalled) form.Note("This needs the Lifestream plugin.", Theme.Amber);
         }, open: false);
         form.Section("When it's done", FontAwesomeIcon.DoorOpen, () =>
         {

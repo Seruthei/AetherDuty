@@ -187,6 +187,13 @@ internal static class Ipc
         return true;
     });
 
+    /// <summary>On the title screen, with nothing in the way of logging in.</summary>
+    public static bool CanAutoLogin => Ask("Lifestream.CanAutoLogin");
+
+    /// <summary>From the title screen: picks the data center and the character, and logs in.</summary>
+    public static bool ConnectAndLogin(string name, string world) => Try("Lifestream login", () =>
+        Services.PluginInterface.GetIpcSubscriber<string, string, bool>("Lifestream.ConnectAndLogin").InvokeFunc(name, world));
+
     // ---------------- Gearsetter ----------------
 
     public static bool GearsetterInstalled => Upgrades().HasFunction;

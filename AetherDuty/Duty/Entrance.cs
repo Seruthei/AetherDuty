@@ -33,6 +33,11 @@ internal static class Entrance
             }
             await Accept(d, mode, cfg, status, ct);
         }
+        // Duty Support has no queue to wait in: when it doesn't start, the game refused, most often over item level.
+        catch (RunStopped ex) when (mode == EntryMode.DutySupport && !Waiting() && !GameUi.Loading && !GameUi.InDuty)
+        {
+            throw new SupportRefused(ex.Message);
+        }
         catch when (Waiting())
         {
             Withdraw();                                                  // stopping mustn't leave you in the queue
