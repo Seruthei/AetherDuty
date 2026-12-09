@@ -308,6 +308,14 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
             if (!GameUi.Ready) since = Pause.Now;
             else if (Pause.Now - since > NudgeMs * (nudges + 1))
             {
+                // Already through a way out without it being noticed: it can't be walked back to, and the other side is right here.
+                if (nudges == 0 && board == null && PastDoorway(path.Steps, Index, GameUi.Position, Skip) is var gone and >= 0)
+                {
+                    RunLog.Add($"Already through the way out on step {Index + 1}, at {GameUi.Position}");
+                    await DropPath(ct);
+                    CarryOnAt(gone);
+                    return false;
+                }
                 // Not getting closer: hop and find a new way, then have the map worked out again, then ask for help.
                 nudges++;
                 RunLog.Add($"Not getting closer on step {Index + 1}, {d:0} yalms left (try {nudges})", LogKind.Warning);
@@ -357,8 +365,10 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         /// <summary>Where you were, if you can't have walked from there since the last look.</summary>
         public Vector3? Jumped()
         {
-            if (GameUi.Loading) { loaded = true; return null; }
-            if (Services.ObjectTable.LocalPlayer == null) return null;
+            if (GameUi.Loading || Services.ObjectTable.LocalPlayer == null) { loaded = true; at = Pause.Now; return null; }
+            // Some ways out move you inside the same map without a loading screen, only a few busy seconds. That time isn't
+            // walking time, or the longer it took, the farther it would seem you could have walked.
+            if (!GameUi.Ready && !GameUi.Dead) { at = Pause.Now; return null; }
             var (was, me, ms, through) = (last, GameUi.Position, Pause.Now - at, loaded);
             (last, at, loaded) = (me, Pause.Now, false);
             return was is { } w && TooFar(Vector3.Distance(w, me), ms, through) ? w : null;
@@ -378,6 +388,30 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
             Ipc.StopMoving();
             return false;
         }, 3000, ct);
+    }
+
+    /// <summary>
+    /// For a walk into a way out (a walk, then waiting for the area to load) that isn't getting closer: the wait to go on with when
+    /// you're already on the other side, more than 20 yalms from the step, within 50 of the first step after the wait and less than
+    /// half as far from it as from the step, and not nearer any earlier step. Otherwise -1.
+    /// </summary>
+    public static int PastDoorway(List<PathStep> steps, int at, Vector3 me, Func<PathStep, bool> skip)
+    {
+        if (at < 0 || at >= steps.Count || steps[at].Name is not ("MoveTo" or "Jump" or "AutoMoveFor") || !steps[at].HasPosition) return -1;
+        float Far(int i) => Vector3.Distance(steps[i].Position, me);
+        if (Far(at) <= 20) return -1;
+        int wait = -1;
+        for (int i = at + 1; i < steps.Count; i++)
+        {
+            if (skip(steps[i])) continue;
+            if (steps[i].Name == "WaitFor" && steps[i].Arg(0).ToLowerInvariant() is "isready" or "ready") wait = i;
+            break;
+        }
+        if (wait < 0) return -1;
+        int next = Enumerable.Range(wait + 1, steps.Count - wait - 1).FirstOrDefault(k => steps[k].HasPosition && !skip(steps[k]), -1);
+        // Standing where the other side starts, not just somewhere along a long walk that happens to pass nearer it.
+        if (next < 0 || Far(next) > 50 || Far(next) > Far(at) / 2) return -1;
+        return Enumerable.Range(0, at).Any(k => steps[k].HasPosition && !skip(steps[k]) && Far(k) < Far(next)) ? -1 : wait;
     }
 
     /// <summary>
