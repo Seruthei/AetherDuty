@@ -139,7 +139,8 @@ public sealed class Protection(Configuration cfg, LootTables loot)
 
     public static bool CanTurnIn(uint id) => Services.Data.GetExcelSheet<Item>().GetRowOrDefault(id) is { } i && i.Rarity is 2 or 3 or 4;
 
-    private List<BagItem> Places() => cfg.ArmouryToo ? [.. Inventory.InBags(), .. Inventory.InArmoury()] : Inventory.InBags();
+    /// <summary>Where gear may be taken from: the bags, and the armoury chest when that's on.</summary>
+    internal List<BagItem> Places() => cfg.ArmouryToo ? [.. Inventory.InBags(), .. Inventory.InArmoury()] : Inventory.InBags();
 
     /// <summary>Items that may go and fit the filter.</summary>
     internal List<BagItem> Candidates(System.Func<uint, bool> fits) =>

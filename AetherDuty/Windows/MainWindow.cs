@@ -1339,6 +1339,7 @@ public sealed class MainWindow : AppWindow
         if (runs.Count == 0)
         {
             Widgets.Empty(width, FontAwesomeIcon.ChartBar, "No runs yet", "Once you've done some, you'll see how long they take and how often they go wrong.");
+            DesynthCard(width);
             return;
         }
         static string Time(double seconds) => TimeSpan.FromSeconds(seconds) is var t && t.TotalHours >= 1 ? $"{(int)t.TotalHours}h {t.Minutes}m" : $"{t.Minutes}m {t.Seconds}s";
@@ -1375,7 +1376,56 @@ public sealed class MainWindow : AppWindow
             if (Widgets.Button("Forget these", ButtonKind.Ghost, small: true)) session.Trouble.Clear();
             Widgets.EndCard();
         }
+        DesynthCard(width);
         if (Widgets.ConfirmButton("Clear history")) session.History.Clear();
+    }
+
+    /// <summary>What was desynthesized, what it gave, and why the rest of the gear stayed.</summary>
+    private void DesynthCard(float width)
+    {
+        var all = Cleanup.DesynthLog.All;
+        var left = Cleanup.DesynthLog.Left;
+        if (all.Count == 0 && left.Count == 0) return;
+        Widgets.BeginCard(width);
+        Widgets.CardTitle("Desynthesis", "What AetherDuty desynthesized and what came out of it, on all your characters.", FontAwesomeIcon.Recycle);
+        if (left.Count > 0)
+        {
+            int n = left.Sum(l => l.Count);
+            Widgets.Colored($"At {Cleanup.DesynthLog.LeftAt:HH:mm}, {n} piece{(n == 1 ? "" : "s")} of gear stayed: " + string.Join(", ", left.Select(l => $"{l.Count} {l.Why}")), Theme.Amber, wrap: true);
+            Widgets.Tip("\"You had it before\" is gear that was already there when you pressed Start: turn off Only what I got since Start under Between runs, What's safe, to let it go too.\n"
+                      + "\"You're using one\" means a copy is worn or in your armoury chest.\n\"Left for your Grand Company\" waits for the next turn-in.");
+            Widgets.Space(1);
+        }
+        if (all.Count == 0) { Widgets.Faint("Nothing desynthesized yet."); Widgets.EndCard(); return; }
+        Widgets.Muted($"{all.Count:N0} piece{(all.Count == 1 ? "" : "s")} desynthesized since {all[0].Time:MMM d}");
+        var totals = Cleanup.DesynthLog.Totals();
+        if (Widgets.Fold("What you got, all together", true, $"{totals.Sum(t => t.Count):N0} items, {totals.Count} kinds"))
+        {
+            var sheet = Services.Data.GetExcelSheet<Lumina.Excel.Sheets.Item>();
+            float h = ImGui.GetFrameHeight();
+            foreach (var (id, count) in totals.Take(40))
+            {
+                if (sheet.GetRowOrDefault(id) is not { } row) continue;
+                var p = ImGui.GetCursorScreenPos();
+                Insights.Icon(row.Icon, h);
+                ImGui.SetCursorScreenPos(p + new Vector2(h + Theme.Px(8), (h - ImGui.GetTextLineHeight()) / 2));
+                Widgets.Colored(Widgets.Fit(row.Name.ExtractText(), Widgets.CardInnerRight - p.X - h - Theme.Px(90)), Insights.RarityColor(row.Rarity));
+                var c = $"× {count:N0}";
+                ImGui.SetCursorScreenPos(new Vector2(Widgets.CardInnerRight - ImGui.CalcTextSize(c).X, p.Y + (h - ImGui.GetTextLineHeight()) / 2));
+                Widgets.Colored(c, Theme.TextMuted);
+                ImGui.SetCursorScreenPos(p);
+                ImGui.Dummy(new Vector2(1, h));
+            }
+            if (totals.Count > 40) Widgets.Faint($"And {totals.Count - 40} more kinds.");
+        }
+        if (Widgets.Fold("Latest", false, $"the last {Math.Min(50, all.Count)}"))
+            foreach (var d in Enumerable.Reverse(all).Take(50))
+            {
+                var got = Cleanup.DesynthLog.Describe(d.Got) + (d.Skill > 0 ? $", +{d.Skill:0.##} {d.Crafter} skill" : "");
+                Row($"{d.Time:MMM d, HH:mm}   {Inventory.Name(d.Item)}", Widgets.Fit(got, Widgets.CardInnerWidth * 0.55f), Theme.TextMuted, got);
+            }
+        if (Widgets.ConfirmButton("Clear desynthesis history", small: true)) Cleanup.DesynthLog.Clear();
+        Widgets.EndCard();
     }
 
     private string DutyName(uint id) => catalog.Find(id)?.Name ?? $"Duty {id}";

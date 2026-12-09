@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -58,6 +59,9 @@ internal static class Desynth
             if (next.ItemId == 0) break;
             status($"Desynthesizing {Inventory.Name(next.ItemId)}");
 
+            var before = Inventory.Counts();
+            var job = Services.Data.GetExcelSheet<Item>().GetRowOrDefault(next.ItemId)?.ClassJobRepair.ValueNullable;
+            float skill = job is { } j0 ? Services.PlayerState.GetDesynthesisLevel(j0) : 0;
             if (Begin(next))
             {
                 await Wait.Ms(400, ct);
@@ -67,13 +71,54 @@ internal static class Desynth
                 await Wait.For(() => Services.Condition[ConditionFlag.Occupied39], 3000, ct);
                 await Wait.For(() => !Services.Condition[ConditionFlag.Occupied39], 15_000, ct);
             }
-            if (await Wait.For(() => !Holds(next), 2000, ct)) done++;
+            if (await Wait.For(() => !Holds(next), 2000, ct))
+            {
+                done++;
+                // What it gave can come in a moment after the item goes.
+                await Wait.For(() => Gained(before, next.ItemId).Count > 0, 1500, ct);
+                var got = Gained(before, next.ItemId);
+                float gain = job is { } j1 ? Services.PlayerState.GetDesynthesisLevel(j1) - skill : 0;
+                DesynthLog.Add(new Desynthesis(DateTime.Now, next.ItemId, job?.Abbreviation.ExtractText() ?? "", gain, got));
+                RunLog.Add($"Desynthesized {Inventory.Name(next.ItemId)}: {DesynthLog.Describe(got)}" + (gain > 0 ? $", +{gain:0.##} skill" : ""), LogKind.Detail);
+            }
             else skipped.Add((next.Bag, next.Slot));                     // didn't work; don't try it forever
             GameUi.Close("SalvageResult");
             await Wait.Ms(600, ct);
         }
         GameUi.Close("SalvageDialog");
+        Leftovers(cfg, protection, skipped);
         return done;
+    }
+
+    /// <summary>What there's more of than before, apart from the item itself.</summary>
+    private static System.Collections.Generic.Dictionary<uint, int> Gained(System.Collections.Generic.Dictionary<uint, int> before, uint item) =>
+        Inventory.Counts().Where(c => c.Key != item && c.Value > before.GetValueOrDefault(c.Key)).ToDictionary(c => c.Key, c => c.Value - before.GetValueOrDefault(c.Key));
+
+    /// <summary>Why the gear that's still there stayed, so "it kept more than I wanted" has an answer.</summary>
+    private static void Leftovers(Configuration cfg, Protection protection, System.Collections.Generic.HashSet<(InventoryType, int)> skipped)
+    {
+        var why = new List<(uint Id, string Why)>();
+        foreach (var b in protection.Places())
+            if (WhyLeft(cfg, protection, b.ItemId) is { } w) why.Add((b.ItemId, skipped.Contains((b.Bag, b.Slot)) ? "the game didn't desynthesize it" : w));
+        DesynthLog.Left = why.GroupBy(w => w.Why).Select(g => (g.Key, g.Count())).OrderByDescending(g => g.Item2).ToList();
+        DesynthLog.LeftAt = DateTime.Now;
+        if (why.Count == 0) return;
+        RunLog.Add($"Left {why.Count} piece{(why.Count == 1 ? "" : "s")} of gear: " + string.Join(", ", DesynthLog.Left.Select(l => $"{l.Count} {l.Why}")));
+        // Each kind of item once, so a shared log says which pieces.
+        foreach (var g in why.GroupBy(w => (w.Id, w.Why)).OrderBy(g => g.Key.Why).ThenBy(g => Inventory.Name(g.Key.Id)))
+            RunLog.Add($"  {Inventory.Name(g.Key.Id)}{(g.Count() > 1 ? $" ×{g.Count()}" : "")}: {g.Key.Why}", LogKind.Detail);
+    }
+
+    /// <summary>Null for gear that isn't the kind you desynthesize. Otherwise why this piece stays.</summary>
+    internal static string? WhyLeft(Configuration cfg, Protection protection, uint id)
+    {
+        if (Services.Data.GetExcelSheet<Item>().GetRowOrDefault(id) is not { } i || i.Desynth == 0 || !Wanted(cfg, id)) return null;
+        if (i.ClassJobRepair.ValueNullable is not { } job || Services.PlayerState.GetClassJobLevel(job) < 30)
+            return $"your {i.ClassJobRepair.ValueNullable?.Abbreviation.ExtractText() ?? "crafter"} is below level 30";
+        if (protection.WhyKept(id) is { } kept) return kept;
+        if (cfg.DesynthOnlyForExp) return GivesExp(id, cfg.DesynthExpRange) ? "not desynthesized yet" : "gives no more experience";
+        if (cfg.TurnIn && Protection.CanTurnIn(id)) return "left for your Grand Company";
+        return Inventory.FreeSlots() < 3 ? "not enough free bag slots" : "not desynthesized yet";
     }
 
     private static unsafe bool Holds(BagItem i)

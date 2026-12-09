@@ -60,6 +60,8 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
 - **Between runs:** best gear, repairs, materia, food, potions, desynthesis, Expert Delivery, and your own chat commands. It can
   also open gear coffers, learn new cards, minions and music, sell spare cards, and discard items you put on a list. You can
   change the order.
+- **Desynthesis history:** what was desynthesized and what came out of it, added up on the History page. After each round it
+  also says which gear stayed and why, like "you had it before" or "your GSM is below level 30".
 - **Grand Company:** turns gear in after every run or when your bags fill up, and spends seals on what's on your list. Normally that's
   only drops from your runs. **Turn in all gear in my bags** includes what you already had. Items you keep stay safe either way.
 - **Right now:** do most of those things one at a time, or travel to an inn, a house or your Grand Company, with a button or a command.
