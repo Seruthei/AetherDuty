@@ -11,6 +11,18 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
 > **At your own risk.** This automates gameplay, which is against the game's terms of service. Dalamud's official repository
 > wouldn't accept it.
 
+## Why AetherDuty
+
+- **Leveling that does the math.** It picks the dungeon with the most EXP for your job and gear, counts your bonuses, and tells
+  you about how many runs the next level takes.
+- **Your loot stays safe.** Keep any item from a duty's loot table, set how many you want, and the runs stop once you have them.
+  Desynthesis and turn-ins only touch what the runs brought in, and the log says why anything stayed.
+- **It carries on by itself.** If you die too often it leaves and tries again, if the game disconnects it logs back in, and
+  between runs it can repair, eat, desynthesize, turn gear in and send out your retainers.
+- **You can see what happened.** A summary of every session, your EXP and what came from bonuses, a desynthesis history, and
+  the log of every run for 7 days, ready to copy into a bug report.
+- **Fixes come fast.** Reports in the Discord usually get fixed the same day.
+
 ## What you need
 
 - [vnavmesh](https://github.com/awgil/ffxiv_navmesh), which does the walking
