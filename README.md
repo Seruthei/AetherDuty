@@ -42,11 +42,14 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
 1. In game, type `/xlsettings` and open the **Experimental** tab.
 2. Under **Custom Plugin Repositories**, paste this link into the empty box:
    ```
-   https://raw.githubusercontent.com/Seruthei/AetherDuty/main/repo.json
+   https://raw.githubusercontent.com/Seruthei/AetherPlugins/main/repo.json
    ```
 3. Click **+**, then **Save and Close**.
 4. Type `/xlplugins`, search for **AetherDuty** and click **Install**.
 5. Open it with `/aetherduty` or `/aed`, pick a duty and press Start.
+
+That one link also lists AetherTweaks and AetherMarket, so you only need it once. If you added AetherDuty's own link
+before, you can remove it so nothing shows up twice.
 
 ## What it does
 
