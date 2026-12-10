@@ -80,6 +80,14 @@ public sealed class MainWindow : AppWindow
         }
     }
 
+    /// <summary>What the "find anything" box can do here besides opening pages and settings.</summary>
+    protected override void Commands(CommandList list)
+    {
+        if (recorder.On) return;
+        if (session.Running) list.Add("Stop", FontAwesomeIcon.Stop, session.Stop, keywords: "end cancel run");
+        else list.Add("Start", FontAwesomeIcon.Play, session.Start, keywords: "run begin go duty", enabled: problems.Count == 0);
+    }
+
     protected override void DrawActions()
     {
         // Always in the same place, and colored when something just went wrong.
@@ -1701,6 +1709,7 @@ public sealed class MainWindow : AppWindow
             form.Toggle("Small window during runs", cfg.Overlay, v => cfg.Overlay = v, "Shows progress with Pause and Stop while this window is closed.");
             form.Toggle("Don't draw the world during runs", cfg.NoGraphics, v => cfg.NoGraphics = v, "Saves power. Windows and menus still show. Pause to see the world again.");
         });
+        form.Appearance();
         form.Section("When I'm away", FontAwesomeIcon.Bell, () =>
         {
             form.Toggle("Flash the game's taskbar button", cfg.FlashWindow, v => cfg.FlashWindow = v, "When the runs end or a run pauses because it needs you, and the game isn't the window in front.");
