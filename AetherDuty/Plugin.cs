@@ -66,6 +66,8 @@ public sealed class Plugin : IDalamudPlugin
         pi.UiBuilder.Draw += windows.Draw;
         pi.UiBuilder.OpenMainUi += Open;
         pi.UiBuilder.OpenConfigUi += Open;
+        AetherUI.Updates.Start(pi,"https://raw.githubusercontent.com/Seruthei/AetherDuty/main/repo.json", Services.Chat, Services.Notifications,
+                      Services.Framework, Services.Log, "Finish your run first: updating reloads the plugin.");
     }
 
     private void Open() => main.IsOpen = true;
@@ -127,6 +129,7 @@ public sealed class Plugin : IDalamudPlugin
         Services.Commands.RemoveHandler(Cmd);
         Services.Commands.RemoveHandler(CmdShort);
         windows.RemoveAllWindows();
+        AetherUI.Updates.Stop();
         Fonts.Dispose();
         updates.Dispose();
         recorder.Dispose();
