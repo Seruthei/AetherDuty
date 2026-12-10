@@ -1168,6 +1168,14 @@ public sealed class MainWindow : AppWindow
         {
             form.Select("Where to wait between runs", (int)cfg.WaitAt, v => cfg.WaitAt = (WaitPlace)v, ["Wherever I am", "Inn room", "My house", "Shared house", "Free company house", "Apartment", "Squadron barracks"],
                         "Goes there with Lifestream before a run and when the runs end.");
+            form.Toggle("If the walk to an inn gets stuck, free myself", cfg.FreeInnWhenStuck, v => cfg.FreeInnWhenStuck = v,
+                        "Lifestream walks the last part to the innkeeper in straight lines and can get caught, like on the stairs to Gridania's inn. " +
+                        "After 5 seconds without moving, AetherDuty jumps, up to 3 times. If that doesn't help, it stops Lifestream, walks the rest with vnavmesh " +
+                        "and asks the innkeeper for a room itself. For every trip to an inn: waiting, retainers and storing.");
+            form.Toggle("If the walk to an inn gets stuck, try another city's inn", cfg.OtherInnWhenStuck, v => cfg.OtherInnWhenStuck = v,
+                        cfg.FreeInnWhenStuck
+                            ? "Only when freeing yourself didn't work: AetherDuty goes to the inn in Limsa Lominsa, Ul'dah or Gridania instead."
+                            : "When you haven't moved for 30 seconds, AetherDuty stops Lifestream and goes to the inn in Limsa Lominsa, Ul'dah or Gridania instead.");
             form.Number("Seconds to wait between runs", cfg.WaitBetween, v => cfg.WaitBetween = v, 0, 3600, step: 5);
             form.Text("Commands when starting", cfg.CommandsAtStart, v => cfg.CommandsAtStart = v, "Separate several with semicolons.", "/command; /another");
             form.Text("Commands between runs", cfg.CommandsBetween, v => cfg.CommandsBetween = v);

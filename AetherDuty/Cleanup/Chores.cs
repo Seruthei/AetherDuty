@@ -105,6 +105,8 @@ internal static class Chores
     {
         await Wait.Must(() => GameUi.Ready && !GameUi.InCombat, 10_000, "Your character is busy", ct);
         Travel.Tickets = c.UseTickets;
+        Travel.OtherInn = c.OtherInnWhenStuck;
+        Travel.FreeInn = c.FreeInnWhenStuck;
         // What gave up during the runs gets another try.
         Retainers.Start();
         Shopping.Start();

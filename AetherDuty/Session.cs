@@ -32,6 +32,8 @@ public sealed class Session : IDisposable
 
     /// <summary>Dungeons no Trust party could be made for, until a run has given the members experience.</summary>
     private readonly HashSet<uint> partyless = [];
+    /// <summary>The last dungeon was turned down (no Trust party, or Duty Support refused), and a lower one is tried next.</summary>
+    private bool steppedDown;
     /// <summary>Dungeons Duty Support wouldn't start, with your item level then. Passed over until your gear is better.</summary>
     private readonly Dictionary<uint, int> refused = [];
 
@@ -804,6 +806,8 @@ public sealed class Session : IDisposable
                     // Everything below is about the character the runs started on.
                     if (!OtherCharacters.Home) throw new RunStopped("You're not on the character the runs started on");
                     Travel.Tickets = cfg.UseTickets;
+                    Travel.OtherInn = cfg.OtherInnWhenStuck;
+                    Travel.FreeInn = cfg.FreeInnWhenStuck;
                     Goals.Tick(force: true);
                     // Only with Then other jobs on: the next job on the list once this one is at its level.
                     if (await JobPlan.SwitchIfDue(cfg, s => Status = s, ct) is { } allLeveled) { end = allLeveled; break; }
@@ -822,7 +826,9 @@ public sealed class Session : IDisposable
                     // Command missions start in the barracks and the Crucible at Lauda, so going anywhere else first would be a detour.
                     bool place = next.Mode is not (EntryMode.Squadron or EntryMode.Crucible);
                     if (place) await ToWaitingPlace(ct);
-                    if (RunsDone > 0 && cfg.WaitBetween > 0) { Status = $"Waiting {cfg.WaitBetween} seconds"; await Wait.Ms(cfg.WaitBetween * 1000, ct); }
+                    // Once between runs: not again before each lower dungeon tried because the last one was turned down.
+                    if (RunsDone > 0 && cfg.WaitBetween > 0 && !steppedDown) { Status = $"Waiting {cfg.WaitBetween} seconds"; await Wait.Ms(cfg.WaitBetween * 1000, ct); }
+                    steppedDown = false;
                     await Upkeep.Supplies(cfg, s => Status = s, ct);
                     protection.Add(d.Id);
                     try { if (!await Once(d, catalog.RouteFor(d)!, next.Mode, false, ct)) continue; }
@@ -831,6 +837,7 @@ public sealed class Session : IDisposable
                         if (cfg.Mode != PlayMode.Leveling) throw new RunStopped(ex.Message);
                         RunLog.Add(ex.Message + ". Trying a lower dungeon", LogKind.Warning);
                         partyless.Add(d.Id);
+                        steppedDown = true;
                         continue;
                     }
                     catch (SupportRefused ex)
@@ -839,6 +846,7 @@ public sealed class Session : IDisposable
                         // Until your gear gets better: most likely the game counts your item level lower than AetherDuty does.
                         refused[d.Id] = Inventory.EquippedItemLevel();
                         RunLog.Add($"{ex.Message}. Your item level is {refused[d.Id]} by AetherDuty's count and {d.Name} needs {d.ItemLevel}. Trying a lower dungeon until your gear gets better", LogKind.Warning);
+                        steppedDown = true;
                         continue;
                     }
                     partyless.Clear();
@@ -1115,6 +1123,8 @@ public sealed class Session : IDisposable
     {
         Action<string> say = s => Status = s;
         Travel.Tickets = cfg.UseTickets;
+        Travel.OtherInn = cfg.OtherInnWhenStuck;
+        Travel.FreeInn = cfg.FreeInnWhenStuck;
         bool dressed = false;
         // An upgrade is safe once it's worn, so that comes before gear goes anywhere.
         async Task Dress()

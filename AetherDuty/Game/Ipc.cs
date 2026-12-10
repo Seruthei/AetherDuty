@@ -186,10 +186,13 @@ internal static class Ipc
     /// <summary>To a shard of the city you're in, by its number in the Aetheryte sheet. You have to stand by an aetheryte.</summary>
     public static bool Aethernet(uint shard) => Try("Lifestream aethernet", () => Services.PluginInterface.GetIpcSubscriber<uint, bool>("Lifestream.AethernetTeleportById").InvokeFunc(shard));
 
-    /// <summary>To an inn room. The number would pick a certain inn; without one Lifestream chooses.</summary>
-    public static bool LifestreamInn() => Try("Lifestream inn", () =>
+    /// <summary>
+    /// To an inn room. Without a number Lifestream chooses (its preferred inn). The number is the inn's place in Lifestream's list,
+    /// which is sorted by territory: 0 Limsa Lominsa (129), 1 Ul'dah (130), 2 Gridania (132), then the later cities.
+    /// </summary>
+    public static bool LifestreamInn(int? inn = null) => Try("Lifestream inn", () =>
     {
-        Services.PluginInterface.GetIpcSubscriber<int?, object>("Lifestream.EnqueueInnShortcut").InvokeAction(null);
+        Services.PluginInterface.GetIpcSubscriber<int?, object>("Lifestream.EnqueueInnShortcut").InvokeAction(inn);
         return true;
     });
 

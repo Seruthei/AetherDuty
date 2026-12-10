@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Numerics;
 using System.Threading;
 using System.Threading.Tasks;
@@ -9,6 +10,108 @@ internal static class Travel
 {
     /// <summary>Use Grand Company aetheryte tickets while you have them.</summary>
     public static bool Tickets { get; set; }
+
+    /// <summary>When Lifestream's walk to an inn stops moving, stop it and go to another city's inn. Off unless you turn it on.</summary>
+    public static bool OtherInn { get; set; }
+
+    /// <summary>
+    /// The inns to switch to, by their place in Lifestream's list (sorted by territory) and the city the walk to them is in.
+    /// Only the three first cities: every character can get to them, and Lifestream's list starts with them.
+    /// </summary>
+    private static readonly (int Index, uint Territory, string City)[] Inns = [(0, 129, "Limsa Lominsa"), (1, 130, "Ul'dah"), (2, 132, "Gridania")];
+
+    /// <summary>When Lifestream's walk to an inn stops moving, jump, and if that doesn't help walk the rest with vnavmesh. Off unless you turn it on.</summary>
+    public static bool FreeInn { get; set; }
+
+    /// <summary>Lifestream's innkeepers, the people it talks to for a room.</summary>
+    private static readonly uint[] Innkeepers = [1000102, 1000974, 1001976, 1011193, 1018981, 1048375, 1037293, 1027231];
+
+    /// <summary>
+    /// Waits for Lifestream's trip to the inn. Lifestream walks the last part along a few fixed points in straight lines and keeps
+    /// pushing when a line catches on something, like the stairs up to Gridania's inn. Stuck is: Lifestream still busy, the game
+    /// ready (no menu, loading or casting), in one of the three cities, and less than a yalm of ground covered.
+    /// <list type="bullet">
+    /// <item>With FreeInn: after 5 seconds a jump, up to 3 with 3 seconds between, then the rest is walked with vnavmesh and the
+    /// innkeeper is asked for a room. True only when that failed too.</item>
+    /// <item>Otherwise, after 30 seconds: true, for OtherInn to switch.</item>
+    /// </list>
+    /// </summary>
+    private static async Task<bool> InnTripStuck(CancellationToken ct)
+    {
+        long began = Pause.Now, still = began;
+        Vector3? last = null;
+        int jumps = 0;
+        while (Ipc.LifestreamBusy || !GameUi.Ready)
+        {
+            if (Pause.Now - began > 240_000) throw new RunStopped("Lifestream didn't get to where you wait");
+            var me = Services.ObjectTable.LocalPlayer;
+            bool walking = me != null && Ipc.LifestreamBusy && GameUi.Ready && !GameUi.Loading && !me.IsCasting &&
+                           System.Array.Exists(Inns, i => i.Territory == Services.ClientState.TerritoryType);
+            // Across the ground only: a jump goes up and down without getting anywhere.
+            if (!walking || last == null || Flat(me!.Position, last.Value) > 1)
+            {
+                if (walking && jumps > 0) RunLog.Add("That got it moving again");
+                (last, still, jumps) = (me?.Position, Pause.Now, 0);
+            }
+            else if (!FreeInn)
+            {
+                if (Pause.Now - still > 30_000) return true;
+            }
+            else if (Pause.Now - still > 5_000)
+            {
+                if (jumps < 3)
+                {
+                    if (jumps == 0) RunLog.Add($"Stuck on the way to the inn in {PlaceName(Services.ClientState.TerritoryType)}. Jumping to get free");
+                    GameUi.UseGeneralAction(2);
+                    jumps++;
+                    still = Pause.Now - 2_000; // the next look is 3 seconds after this jump
+                }
+                else
+                {
+                    RunLog.Add("Jumping didn't help. Walking the rest with vnavmesh", LogKind.Warning);
+                    Ipc.LifestreamAbort();
+                    await Wait.For(() => !Ipc.LifestreamBusy, 5000, ct);
+                    if (await WalkIntoInn(ct)) return false;
+                    return true;
+                }
+            }
+            await Wait.Ms(500, ct);
+        }
+        return false;
+    }
+
+    private static float Flat(Vector3 a, Vector3 b) => Vector2.Distance(new Vector2(a.X, a.Z), new Vector2(b.X, b.Z));
+
+    /// <summary>
+    /// The rest of the way to the innkeeper with vnavmesh, then asks for a room the way Lifestream does: talk, the first choice,
+    /// through the talk. True once you're in the inn room.
+    /// </summary>
+    private static async Task<bool> WalkIntoInn(CancellationToken ct)
+    {
+        var keeper = Services.ObjectTable.Where(o => System.Array.IndexOf(Innkeepers, o.BaseId) >= 0)
+                                         .OrderBy(o => Vector3.Distance(o.Position, GameUi.Position)).FirstOrDefault();
+        if (keeper == null) { RunLog.Add("Couldn't see the innkeeper from here", LogKind.Warning); return false; }
+        if (!await Wait.For(() => Ipc.NavReady, 30_000, ct)) { RunLog.Add("vnavmesh's map isn't ready", LogKind.Warning); return false; }
+        bool there = await Wait.For(() =>
+        {
+            if (Vector3.Distance(GameUi.Position, keeper.Position) < 3.5f) return true;
+            if (GameUi.Ready && !Ipc.Moving) Ipc.PathTo(keeper.Position);
+            return false;
+        }, 60_000, ct);
+        Ipc.StopMoving();
+        if (!there) { RunLog.Add("vnavmesh didn't get to the innkeeper in a minute", LogKind.Warning); return false; }
+        long asked = 0;
+        bool inside = await Wait.For(() =>
+        {
+            if (Use == 2) return true;
+            if (GameUi.SelectString(0) || GameUi.ClickTalk()) return false;
+            if (GameUi.Ready && Pause.Now - asked > 3000) { GameUi.Interact(keeper); asked = Pause.Now; }
+            return false;
+        }, 30_000, ct);
+        if (inside) RunLog.Add("Walked the rest and got a room");
+        else RunLog.Add("The innkeeper didn't give a room", LogKind.Warning);
+        return inside;
+    }
 
     /// <summary>Uses a ticket if there's one. Any trouble leaves the trip to Lifestream.</summary>
     private static async Task<bool> ByTicket(CancellationToken ct)
@@ -83,12 +186,14 @@ internal static class Travel
     {
         if (At(p) && !(exactly && p is not (WaitPlace.Inn or WaitPlace.Barracks))) return;
         if (p == WaitPlace.Barracks) { await Duty.Squadron.ToBarracks(ct); return; }
+        int? inn = null;
+        var stuckIn = new System.Collections.Generic.HashSet<uint>();
         for (int i = 0; i < 3; i++)
         {
             uint from = Services.ClientState.TerritoryType;
             bool sent = p switch
             {
-                WaitPlace.Inn => Ipc.LifestreamInn(),
+                WaitPlace.Inn => Ipc.LifestreamInn(inn),
                 WaitPlace.House => Ipc.Lifestream("home"),
                 WaitPlace.SharedHouse => Ipc.Lifestream("shared"),
                 WaitPlace.FreeCompany => Ipc.Lifestream("fc"),
@@ -96,7 +201,24 @@ internal static class Travel
             };
             if (!sent) break;
             await Wait.For(() => Ipc.LifestreamBusy, 5000, ct);
-            await Wait.Must(() => !Ipc.LifestreamBusy && GameUi.Ready, 240_000, "Lifestream didn't get to where you wait", ct);
+            if (p == WaitPlace.Inn && (OtherInn || FreeInn))
+            {
+                if (await InnTripStuck(ct))
+                {
+                    uint here = Services.ClientState.TerritoryType;
+                    if (!OtherInn) throw new RunStopped($"Couldn't get into the inn in {PlaceName(here)}, even by walking the rest");
+                    stuckIn.Add(here);
+                    Ipc.LifestreamAbort();
+                    await Wait.For(() => !Ipc.LifestreamBusy, 5000, ct);
+                    var next = System.Array.Find(Inns, x => !stuckIn.Contains(x.Territory) && AetheryteIn(x.Territory) != 0);
+                    if (next.City == null) throw new RunStopped($"Lifestream got stuck on the way to the inn in {PlaceName(here)}, and there's no other city's inn to try");
+                    RunLog.Add($"Lifestream got stuck on the way to the inn in {PlaceName(here)}. Trying the inn in {next.City} instead", LogKind.Warning);
+                    inn = next.Index;
+                    i--; // A switch doesn't use up one of the tries; stuckIn keeps it from going round in circles.
+                    continue;
+                }
+            }
+            else await Wait.Must(() => !Ipc.LifestreamBusy && GameUi.Ready, 240_000, "Lifestream didn't get to where you wait", ct);
             // Lifestream can be set to stop at the front door, which is fine too.
             if (p != WaitPlace.Inn && Use == 13 && Services.ClientState.TerritoryType != from) arrived = Services.ClientState.TerritoryType;
             if (At(p)) return;

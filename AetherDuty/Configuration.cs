@@ -192,6 +192,10 @@ public sealed class Configuration : IPluginConfiguration
     public List<BeforeRun> BeforeOrder { get; set; } = new();
     /// <summary>Where to be between runs.</summary>
     public WaitPlace WaitAt { get; set; } = WaitPlace.Nowhere;
+    /// <summary>When Lifestream's walk to an inn stops moving, stop it and go to another city's inn. Off by default.</summary>
+    public bool OtherInnWhenStuck { get; set; }
+    /// <summary>When Lifestream's walk to an inn stops moving, jump, then walk the rest with vnavmesh. On by default.</summary>
+    public bool FreeInnWhenStuck { get; set; } = true;
     /// <summary>Let Knightshopper buy what's on your list there.</summary>
     public bool Shop { get; set; }
     /// <summary>Knightshopper's number for the currency. 7 is tomestones.</summary>

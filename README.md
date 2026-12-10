@@ -95,7 +95,8 @@ before, you can remove it so nothing shows up twice.
   for the rest of those runs.
 - **Selling:** lets AutoSeller or AetherMarket sell and reprice through your retainers every few runs, the way you set it up
   there. Off until you turn it on.
-- **Waiting:** at an inn, a house or your squadron's barracks.
+- **Waiting:** at an inn, a house or your squadron's barracks. When Lifestream's walk to an inn gets stuck, it jumps, then walks
+  the rest with vnavmesh. It can also go to another city's inn instead, if you turn that on.
 - **Route builder:** records a route while you play a duty yourself. Edit it, try it out, or share it.
 - **Stopping:** after a number of runs, at a loot goal, level or item level, when rested EXP or bag space runs out, or once you have
   every unlock from a duty, every piece stored, or the Blue Mage spells you picked.
