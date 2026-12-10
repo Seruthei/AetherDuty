@@ -166,6 +166,14 @@ internal static class Ipc
     public static bool AutoSellerInstalled => Services.PluginInterface.GetIpcSubscriber<bool>("AutoSeller.Workflow.IsBusy").HasFunction;
     public static bool AutoSellerBusy => Ask("AutoSeller.Workflow.IsBusy");
 
+    /// <summary>AetherMarket starts a full run when asked, and says whether a run or one of its errands is going.</summary>
+    public static bool AetherMarketInstalled => Services.PluginInterface.GetIpcSubscriber<bool>("AetherMarket.IsBusy").HasFunction;
+    public static bool AetherMarketBusy => Ask("AetherMarket.IsBusy");
+    /// <summary>False when it couldn't start; AetherMarketStatus says why.</summary>
+    public static bool AetherMarketRun() => Ask("AetherMarket.Run");
+    public static string AetherMarketStatus => Try("AetherMarket.Status", () => Services.PluginInterface.GetIpcSubscriber<string>("AetherMarket.Status").InvokeFunc(), "") ?? "";
+    public static void AetherMarketStop() => Try("AetherMarket.Stop", () => { Services.PluginInterface.GetIpcSubscriber<object>("AetherMarket.Stop").InvokeAction(); return true; });
+
     public static bool LifestreamInstalled => Services.PluginInterface.GetIpcSubscriber<bool>("Lifestream.IsBusy").HasFunction;
     public static bool LifestreamBusy => Ask("Lifestream.IsBusy");
     public static void LifestreamAbort() => Do("Lifestream.Abort");

@@ -21,7 +21,7 @@ internal static class Chores
         new("materia", "Extract materia", FontAwesomeIcon.Gem, "From worn gear at 100% spiritbond.", Others: ["extract"]),
         new("retainers", "Retainers", FontAwesomeIcon.Bell, "Goes to a summoning bell and sends them out again, the way you chose below.", Others: ["retainer"]),
         new("shop", "Shopping", FontAwesomeIcon.ShoppingCart, "Has Knightshopper buy your list for the currency you chose.", Others: ["shopping"]),
-        new("sell", "Sell with AutoSeller", FontAwesomeIcon.Coins, "Has AutoSeller sell and reprice through your retainers, the way it's set up.", Others: ["selling", "autoseller"]),
+        new("sell", "Sell", FontAwesomeIcon.Coins, "Has AutoSeller or AetherMarket, whichever you chose under Selling, sell and reprice through your retainers the way it's set up.", Others: ["selling", "autoseller", "aethermarket"]),
         new("learn", "Learn unlocks", FontAwesomeIcon.BookOpen, "Cards, minions and so on you picked up since Start and don't have yet."),
         new("open", "Open coffers", FontAwesomeIcon.BoxOpen, "Gear coffers you picked up since Start.", Others: ["coffers"]),
         new("store", "Store gear", FontAwesomeIcon.Archive, "In the armoire, the glamour dresser or both, as chosen below. The armoire if neither is on."),

@@ -35,7 +35,7 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
   - Stylist: chooses your best gear instead of the game
   - GlamourLog: stores gear in the glamour dresser
   - Knightshopper: buys what's on your list there between runs
-  - AutoSeller: sells and reprices through your retainers between runs
+  - AutoSeller or AetherMarket: sells and reprices through your retainers between runs
 
 ## Install
 
@@ -90,8 +90,8 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
 - **Other characters:** lets AutoRetainer look after them between runs, then carries on.
 - **Shopping:** lets Knightshopper buy what's on your list every few runs. What it buys isn't desynthesized, turned in or discarded
   for the rest of those runs.
-- **Selling:** lets AutoSeller sell and reprice through your retainers every few runs, the way you set it up there. Off until you
-  turn it on.
+- **Selling:** lets AutoSeller or AetherMarket sell and reprice through your retainers every few runs, the way you set it up
+  there. Off until you turn it on.
 - **Waiting:** at an inn, a house or your squadron's barracks.
 - **Route builder:** records a route while you play a duty yourself. Edit it, try it out, or share it.
 - **Stopping:** after a number of runs, at a loot goal, level or item level, when rested EXP or bag space runs out, or once you have

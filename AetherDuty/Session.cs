@@ -425,7 +425,7 @@ public sealed class Session : IDisposable
         BossModules.Restore(cfg);
         Retainers.LetGo();
         Shopping.LetGo();
-        Selling.LetGo();
+        Selling.LetGo(cfg);
         OtherCharacters.LetGo();
         if (Services.Framework.IsInFrameworkUpdateThread && GameUi.InDuty) Chat.ExecuteCommand("/automove off");
     }

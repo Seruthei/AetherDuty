@@ -91,7 +91,7 @@ internal sealed class Lists(Configuration cfg)
     private static string Name(BeforeRun s) => s switch
     {
         BeforeRun.Commands => "Commands between runs", BeforeRun.Shop => "Shopping", BeforeRun.Retainers => "Retainers", BeforeRun.Characters => "Other characters",
-        BeforeRun.Gear => "Put on best gear", BeforeRun.Repair => "Repair", BeforeRun.Sell => "Sell with AutoSeller", _ => "Extract materia",
+        BeforeRun.Gear => "Put on best gear", BeforeRun.Repair => "Repair", BeforeRun.Sell => "Selling", _ => "Extract materia",
     };
 
     private bool On(AfterRun s) => s switch

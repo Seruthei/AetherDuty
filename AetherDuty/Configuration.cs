@@ -70,6 +70,9 @@ public sealed class Profile
 /// <summary>What to do when a run is stuck for good. Restarting counts as a failed run.</summary>
 public enum StuckMode { Restart, Pause }
 
+/// <summary>The plugin that sells between runs.</summary>
+public enum Seller { AutoSeller, AetherMarket }
+
 /// <summary>A job to level in Leveling mode, and the level to take it to.</summary>
 public sealed class JobTarget
 {
@@ -194,8 +197,9 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Knightshopper's number for the currency. 7 is tomestones.</summary>
     public int ShopCurrency { get; set; } = 7;
     public int ShopEvery { get; set; } = 10;
-    /// <summary>Let AutoSeller sell and reprice through your retainers.</summary>
+    /// <summary>Let AutoSeller or AetherMarket sell and reprice through your retainers.</summary>
     public bool Sell { get; set; }
+    public Seller SellWith { get; set; } = Seller.AutoSeller;
     public int SellEvery { get; set; } = 5;
     /// <summary>Send retainers out again when they're back.</summary>
     public bool Retainers { get; set; }

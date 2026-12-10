@@ -1143,11 +1143,15 @@ public sealed class MainWindow : AppWindow
         }, open: cfg.Shop);
         form.Section("Selling", FontAwesomeIcon.Coins, () =>
         {
-            form.Toggle("Sell with AutoSeller", cfg.Sell, v => cfg.Sell = v,
-                        "AutoSeller is a separate plugin by XeldarAlz. It goes to a summoning bell, then sells and reprices through your retainers the way you set it up there. Set it up first.");
+            form.Toggle("Sell through my retainers", cfg.Sell, v => cfg.Sell = v,
+                        "Another plugin goes to a summoning bell, then sells and reprices the way you set it up there. Set it up first.");
             if (!cfg.Sell) return;
+            form.Choice("With", (int)cfg.SellWith, v => cfg.SellWith = (Seller)v, ["AutoSeller", "AetherMarket"],
+                        cfg.SellWith == Seller.AetherMarket
+                            ? "AetherMarket is a separate plugin. Its guards, flags and spending limits still apply, and it sends ventures too if it's set to during runs."
+                            : "AutoSeller is a separate plugin by XeldarAlz.", sub: true);
             form.Number("Sell after every ... runs", cfg.SellEvery, v => cfg.SellEvery = v, 1, 100, Every(cfg.SellEvery, "Sells"), sub: true);
-            if (!Ipc.AutoSellerInstalled) form.Note("AutoSeller isn't installed or enabled.", Theme.Amber);
+            if (!Selling.Installed(cfg)) form.Note($"{Selling.Name(cfg)} isn't installed or enabled" + (cfg.SellWith == Seller.AetherMarket ? ", or it's older than 0.1.2." : "."), Theme.Amber);
         }, open: cfg.Sell);
         form.Section("Waiting and commands", FontAwesomeIcon.Terminal, () =>
         {
@@ -1726,7 +1730,7 @@ public sealed class MainWindow : AppWindow
         });
         form.Section("Other plugins", FontAwesomeIcon.Plug, () =>
         {
-            form.Custom("plugins vnavmesh BossMod Wrath Combo Rotation Solver Lifestream AutoRetainer Gearsetter Stylist GlamourLog Knightshopper AutoSeller", () =>
+            form.Custom("plugins vnavmesh BossMod Wrath Combo Rotation Solver Lifestream AutoRetainer Gearsetter Stylist GlamourLog Knightshopper AutoSeller AetherMarket", () =>
             {
                 Dependency("vnavmesh", Ipc.NavInstalled, "walks");
                 Dependency("BossMod", Ipc.BossModInstalled, "moves, dodges and attacks");
@@ -1738,6 +1742,7 @@ public sealed class MainWindow : AppWindow
                 Dependency("Stylist", Ipc.StylistInstalled, "can choose your best gear", optional: true);
                 Dependency("Knightshopper", Ipc.KnightshopperInstalled, "buys what's on your list", optional: true);
                 Dependency("AutoSeller", Ipc.AutoSellerInstalled, "sells through your retainers", optional: true);
+                Dependency("AetherMarket", Ipc.AetherMarketInstalled, "sells through your retainers", optional: true);
                 Dependency("GlamourLog", Ipc.GlamourLogInstalled, "fills the glamour dresser", optional: true);
                 return false;
             });
