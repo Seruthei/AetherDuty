@@ -1000,9 +1000,21 @@ public sealed class MainWindow : AppWindow
                                            cfg.GearFrom == GearSource.Stylist ? "Stylist also updates the gear set you're using." : "Gearsetter and Stylist are separate plugins.",
                                            i => i == 0 || (i == 1 ? Ipc.GearsetterInstalled : Ipc.StylistInstalled), sub: true);
             if (cfg.EquipBest && cfg.GearFrom != GearSource.Stylist) form.Toggle("Save it to the gear set", cfg.SaveGearset, v => cfg.SaveGearset = v, "Replaces the gear set you're using with what you're wearing.", sub: true);
+            if (cfg.EquipBest) form.Choice("What I took off goes to", (int)cfg.TakenOff, v => cfg.TakenOff = (TakenOffTo)v, ["Where the new piece was", "Armoury chest", "My bags"],
+                                           cfg.TakenOff switch
+                                           {
+                                               TakenOffTo.Bags => "Where it can be stored, desynthesized or turned in like other gear. A piece a gear set still uses stays in the armoury chest" +
+                                                                  (cfg.GearFrom == GearSource.Stylist || cfg.SaveGearset ? "." : ", so also turn on Save it to the gear set."),
+                                               TakenOffTo.Armoury => "Out of your bags, so it's kept and not stored, desynthesized or turned in.",
+                                               _ => "The game swaps them, so it's mostly the armoury chest.",
+                                           }, sub: true);
             form.Choice("Repair gear", (int)cfg.Repair, v => cfg.Repair = (RepairMode)v, ["Off", "Myself", "At a mender"],
                         cfg.Repair == RepairMode.Mender ? cfg.Mender == null ? "Goes to the mender in your Grand Company's city with Lifestream." : "Teleports to the mender you picked." : "Doing it yourself needs dark matter and a high enough crafter.");
             if (cfg.Repair != RepairMode.Off) form.Slider("When the most worn piece is below", cfg.RepairBelow, v => cfg.RepairBelow = v, 5, 99, format: "%d%%", sub: true);
+            if (cfg.Repair != RepairMode.Off) form.Toggle("Also gear in my bags and armoury chest", cfg.RepairEverything, v => cfg.RepairEverything = v,
+                                                          "Not only what you're wearing." + (cfg.Repair == RepairMode.Myself
+                                                              ? " Gear on its way to the armoire or glamour dresser is also repaired right before it's stored."
+                                                              : " The mender repairs it on the same visit."), sub: true);
             if (cfg.Repair == RepairMode.Mender)
                 SpotRow("Mender", cfg.Mender, "Your Grand Company's", "The Grand Company's", s => cfg.Mender = s, Cleanup.Upkeep.IsMender, "Target a mender in the game first.");
             form.Toggle("Extract materia", cfg.ExtractMateria, v => cfg.ExtractMateria = v, "From worn gear at 100% spiritbond.");
@@ -1131,6 +1143,8 @@ public sealed class MainWindow : AppWindow
             form.Toggle("Also clear drops from the armoury chest", cfg.ArmouryToo, v => cfg.ArmouryToo = v,
                         "For when the game puts new gear there. Only pieces from a duty you ran that you had no copy of at Start, for desynthesis and turn-ins.");
             form.Toggle("Keep high-quality gear", cfg.KeepHighQuality, v => cfg.KeepHighQuality = v, "If you have a high-quality copy, the normal ones stay too.");
+            form.Control("Keep gear of these colours", ColourBoxesWidth(), ColourBoxes,
+                         "Never desynthesized or turned in, wherever it came from. Handy for raid gear you level in. Green is most of what duties drop.");
             form.Toggle("Keep upgrades for any of my gear sets", cfg.KeepUpgrades, v => cfg.KeepUpgrades = v, "Asks the Gearsetter plugin, so gear for your other jobs isn't lost.");
             form.Button("Never touched", "See kept items", () => page = Page.Goals,
                         "Items you keep or have a goal for, anything in a gear set, anything you have a copy of equipped" + (cfg.ArmouryToo ? "" : " or in your armoury chest") + ", gear with materia, glamour or dye, and items protected in AutoRetainer.");
@@ -1283,6 +1297,38 @@ public sealed class MainWindow : AppWindow
     private string discardSearch = "", searched = "";
     private List<(uint Id, string Name)> found = [];
     private static List<(uint Id, string Name)>? disposable;
+
+    // The colours the game draws item names in.
+    private static readonly Dictionary<byte, Vector4> ColourOf = new()
+    {
+        [2] = new(0.47f, 0.85f, 0.42f, 1), [3] = new(0.42f, 0.62f, 1f, 1), [4] = new(0.76f, 0.5f, 1f, 1),
+    };
+
+    private static float ColourBoxesWidth() =>
+        Cleanup.Protection.Colours.Sum(c => ImGui.GetFrameHeight() + ImGui.GetStyle().ItemInnerSpacing.X + ImGui.CalcTextSize(Cap(c.Name)).X + Theme.Px(14));
+
+    private static string Cap(string s) => char.ToUpperInvariant(s[0]) + s[1..];
+
+    /// <summary>A box for each colour, so any mix can be kept. Returns true when it changed.</summary>
+    private bool ColourBoxes()
+    {
+        bool changed = false;
+        bool first = true;
+        foreach (var (rarity, name) in Cleanup.Protection.Colours)
+        {
+            if (!first) ImGui.SameLine(0, Theme.Px(14));
+            first = false;
+            bool on = cfg.KeepColours.Contains(rarity);
+            ImGui.PushStyleColor(ImGuiCol.Text, ColourOf[rarity]);
+            if (ImGui.Checkbox($"{Cap(name)}##keep{rarity}", ref on))
+            {
+                if (on) cfg.KeepColours.Add(rarity); else cfg.KeepColours.Remove(rarity);
+                changed = true;
+            }
+            ImGui.PopStyleColor();
+        }
+        return changed;
+    }
 
     /// <summary>The discard list, with a search to add to it. Returns true when it changed.</summary>
     private bool DiscardList()

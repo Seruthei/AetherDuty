@@ -41,6 +41,24 @@ internal static unsafe class Inventory
     }
 
     public static List<BagItem> InBags() => Read(Bags);
+
+    /// <summary>The first empty bag slot, if there is one.</summary>
+    public static (InventoryType Bag, int Slot)? EmptyBagSlot()
+    {
+        foreach (var t in Bags) if (EmptySlot(t) is { } i) return (t, i);
+        return null;
+    }
+
+    /// <summary>The first empty slot of one container, such as a section of the armoury chest.</summary>
+    public static int? EmptySlot(InventoryType t)
+    {
+        var inv = InventoryManager.Instance();
+        var c = inv == null ? null : inv->GetInventoryContainer(t);
+        if (c == null) return null;
+        for (int i = 0; i < c->Size; i++)
+            if (c->GetInventorySlot(i) is var s && s != null && s->ItemId == 0) return i;
+        return null;
+    }
     public static List<BagItem> InArmoury() => Read(System.Array.FindAll(Everywhere, t => t.ToString().StartsWith("Armory")));
 
     /// <summary>How many of each item you hold (normal and high quality together).</summary>

@@ -60,7 +60,13 @@ internal static class Storage
         if (gaveUp) return;
         try
         {
-            if (cfg.StoreArmoire && ForArmoire(cfg, protection).Count > 0) await UseArmoire(cfg, protection, status, ct);
+            if (cfg.StoreArmoire && ForArmoire(cfg, protection) is { Count: > 0 } going)
+            {
+                // Gear you've worn is repaired first, so it isn't left out for being worn.
+                await Upkeep.RepairBeforeStoring(cfg, going.Contains, status, ct);
+                await UseArmoire(cfg, protection, status, ct);
+            }
+            if (cfg.StoreDresser) await Upkeep.RepairBeforeStoring(cfg, Ipc.GlamourStorable, status, ct);
             // What GlamourLog leaves behind would be offered again every run, so it's only asked when there's something new.
             if (cfg.StoreDresser && (!dresserDone || Inventory.InBags().Any(b => protection.Added(b.ItemId) > 0 && Ipc.GlamourStorable(b.ItemId))))
                 await UseDresser(status, ct);

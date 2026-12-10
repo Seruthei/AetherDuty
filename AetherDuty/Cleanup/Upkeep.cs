@@ -33,7 +33,7 @@ internal static class Upkeep
     {
         if (cfg.Repair == RepairMode.Off) return;
         await Wait.Must(() => GameUi.Ready && !GameUi.InCombat, 60_000, "Your character is busy", ct);
-        if (LowestCondition() < cfg.RepairBelow) await Repair(cfg, status, ct);
+        if (LowestCondition() < cfg.RepairBelow || cfg.RepairEverything && WornSpares().Any(b => Percent(b) < cfg.RepairBelow)) await Repair(cfg, status, ct);
     }
 
     public static async Task ExtractIfReady(Configuration cfg, Action<string> status, CancellationToken ct)
@@ -76,26 +76,70 @@ internal static class Upkeep
     {
         await Wait.Must(() => GameUi.Ready && !GameUi.InCombat, 60_000, "Your character is busy", ct);
         status("Putting on your best gear");
+        var wore = Wearing();
         if (cfg.GearFrom == GearSource.Stylist)
         {
             if (!Ipc.StylistEquip()) { RunLog.Add("Stylist couldn't be asked for gear", LogKind.Warning); return; }
             await Wait.For(() => Ipc.StylistBusy, 1000, ct);
             if (!await Wait.For(() => !Ipc.StylistBusy, 20_000, ct)) RunLog.Add("Stylist didn't finish in 20 seconds", LogKind.Warning);
             await Wait.Ms(500, ct);
-            return;
         }
-        if (cfg.GearFrom == GearSource.Gearsetter) await FromGearsetter(ct);
         else
         {
-            if (!AskForBest()) return;
-            await Wait.For(() => !Asking(), 5000, ct);
+            if (cfg.GearFrom == GearSource.Gearsetter) await FromGearsetter(ct);
+            else
+            {
+                if (!AskForBest()) return;
+                await Wait.For(() => !Asking(), 5000, ct);
+                await Wait.Ms(300, ct);
+                PutOn();
+                await Wait.Ms(1500, ct);
+            }
+            if (cfg.SaveGearset) Save();
             await Wait.Ms(300, ct);
-            PutOn();
-            await Wait.Ms(1500, ct);
         }
-        if (cfg.SaveGearset) Save();
-        await Wait.Ms(300, ct);
+        if (cfg.TakenOff != TakenOffTo.AsTheGame) await MoveTakenOff(wore, cfg.TakenOff == TakenOffTo.Bags, ct);
     }
+
+    /// <summary>What you're wearing, by equipment slot, without the soul crystal.</summary>
+    private static Dictionary<int, uint> Wearing() =>
+        Inventory.Read([InventoryType.EquippedItems]).Where(b => b.Slot != 13).ToDictionary(b => b.Slot, b => b.ItemId);
+
+    /// <summary>The armoury chest's section for an equipment slot. Both ring slots share one.</summary>
+    private static InventoryType? ArmouryFor(int slot) => slot switch
+    {
+        0 => InventoryType.ArmoryMainHand, 1 => InventoryType.ArmoryOffHand, 2 => InventoryType.ArmoryHead, 3 => InventoryType.ArmoryBody,
+        4 => InventoryType.ArmoryHands, 6 => InventoryType.ArmoryLegs, 7 => InventoryType.ArmoryFeets, 8 => InventoryType.ArmoryEar,
+        9 => InventoryType.ArmoryNeck, 10 => InventoryType.ArmoryWrist, 11 or 12 => InventoryType.ArmoryRings, _ => null,
+    };
+
+    /// <summary>
+    /// What was taken off goes back where the new piece was: the armoury chest or the bags. This puts it all in one of them.
+    /// The bags only get a piece no gear set uses, since cleanup can reach them.
+    /// </summary>
+    private static async Task MoveTakenOff(Dictionary<int, uint> wore, bool toBags, CancellationToken ct)
+    {
+        var now = Wearing();
+        var off = wore.Where(w => !now.ContainsValue(w.Value)).ToList();
+        if (off.Count == 0 || Inventory.GearsetItems() is not { } sets) return;
+        string where = toBags ? "your bags" : "the armoury chest";
+        foreach (var (slot, id) in off)
+        {
+            if (toBags && sets.Contains(id)) { RunLog.Add($"{Inventory.Name(id)} stays in the armoury chest: a gear set uses it", LogKind.Detail); continue; }
+            var from = (toBags ? Inventory.InArmoury() : Inventory.InBags()).FirstOrDefault(b => b.ItemId == id);
+            if (from.ItemId == 0) continue;   // already there
+            var to = toBags ? Inventory.EmptyBagSlot() : ArmouryFor(slot) is { } a && Inventory.EmptySlot(a) is { } s ? (a, s) : null;
+            if (to is not { } t) { RunLog.Add($"No room in {where} for {Inventory.Name(id)}", LogKind.Warning); continue; }
+            await Wait.For(() => GameUi.Ready, 5000, ct);
+            MoveTo(from, t.Bag, t.Slot);
+            bool moved = await Wait.For(() => !Inventory.Holds(from), 3000, ct);
+            RunLog.Add(moved ? $"Moved {Inventory.Name(id)} to {where}" : $"Couldn't move {Inventory.Name(id)} to {where}", moved ? LogKind.Detail : LogKind.Warning);
+            await Wait.Ms(300, ct);
+        }
+    }
+
+    private static unsafe void MoveTo(BagItem from, InventoryType bag, int slot) =>
+        InventoryManager.Instance()->MoveItemSlot(from.Bag, (ushort)from.Slot, bag, (ushort)slot, true);
 
     public static string? GearProblem(Configuration cfg) => cfg.GearFrom switch
     {
@@ -170,19 +214,68 @@ internal static class Upkeep
         status($"Repairing your gear ({before}%)");
         if (cfg.Repair == RepairMode.Myself)
         {
-            RepairWorn();
-            await Wait.For(() => LowestCondition() > before, 8000, ct);
-            await Wait.For(() => !Services.Condition[ConditionFlag.Occupied39], 10_000, ct);
+            if (before < 100)
+            {
+                RepairWorn();
+                await Wait.For(() => LowestCondition() > before, 8000, ct);
+                await Wait.For(() => !Services.Condition[ConditionFlag.Occupied39], 10_000, ct);
+            }
+            if (cfg.RepairEverything) await RepairSpares(false, WornSpares(), status, ct);
         }
         else await VisitMender(cfg, status, ct);
 
-        if (LowestCondition() > before) return;
+        if (before >= 100 || LowestCondition() > before) return;
         var why = cfg.Repair == RepairMode.Myself ? "Couldn't repair your gear. Check that you have dark matter and a high enough crafter" : "The mender didn't repair your gear. Check that you have enough gil";
         if (before <= 5) throw new RunStopped(why);
         RunLog.Add(why, LogKind.Warning);
     }
 
     private static unsafe void RepairWorn() => RepairManager.Instance()->RepairEquipped(false);
+
+    /// <summary>Gear in the bags and armoury chest that isn't at 100%.</summary>
+    public static List<BagItem> WornSpares()
+    {
+        var sheet = Services.Data.GetExcelSheet<Item>();
+        return [.. Inventory.InBags().Concat(Inventory.InArmoury())
+            .Where(b => sheet.GetRowOrDefault(b.ItemId) is { } i && i.EquipSlotCategory.RowId != 0 && i.ItemUICategory.RowId != SoulCrystal && Condition(b) < Full)];
+    }
+
+    private const int Full = 30_000;
+    private const uint SoulCrystal = 62;
+    private static unsafe int Condition(BagItem b) => Inventory.Slot(b.Bag, b.Slot) is var s && s != null && s->ItemId == b.ItemId ? s->Condition : Full;
+    private static int Percent(BagItem b) => Condition(b) / 300;
+
+    /// <summary>Repairs the worn ones of these items yourself, e.g. right before they go in the armoire. Nothing when you don't repair yourself.</summary>
+    public static async Task RepairBeforeStoring(Configuration cfg, Func<uint, bool> going, Action<string> status, CancellationToken ct)
+    {
+        if (cfg.Repair != RepairMode.Myself || !cfg.RepairEverything) return;
+        // Only the bags: that's where storing takes it from.
+        var worn = WornSpares().Where(b => Inventory.Bags.Contains(b.Bag) && going(b.ItemId)).ToList();
+        if (worn.Count > 0) await RepairSpares(false, worn, status, ct);
+    }
+
+    /// <summary>One piece at a time. Each can need its own crafter level and dark matter, so one that won't is left and the rest go on.</summary>
+    private static async Task RepairSpares(bool mender, List<BagItem> worn, Action<string> status, CancellationToken ct)
+    {
+        int done = 0, failed = 0;
+        foreach (var b in worn)
+        {
+            int was = Condition(b);
+            if (was >= Full) continue;
+            status($"Repairing {Inventory.Name(b.ItemId)}");
+            if (!mender) await Wait.For(() => GameUi.Ready, 5000, ct);
+            RepairOne(b, mender);
+            if (await Wait.For(() => { GameUi.YesNo(true); return Condition(b) > was; }, 3000, ct)) done++;
+            else failed++;
+            await Wait.For(() => !Services.Condition[ConditionFlag.Occupied39], 5000, ct);
+            await Wait.Ms(mender ? 300 : 500, ct);
+        }
+        if (done > 0) RunLog.Add($"Repaired {done} piece{(done == 1 ? "" : "s")} of gear in your bags and armoury chest", LogKind.Detail);
+        if (failed > 0) RunLog.Add($"Couldn't repair {failed} piece{(failed == 1 ? "" : "s")} in your bags and armoury chest" +
+                                   (mender ? "" : ". Check that you have dark matter and a high enough crafter"), LogKind.Warning);
+    }
+
+    private static unsafe void RepairOne(BagItem b, bool mender) => RepairManager.Instance()->RepairItem(b.Bag, (ushort)b.Slot, mender);
 
     /// <summary>Whether an NPC repairs gear: the same menu entry as at the Grand Company's.</summary>
     public static bool IsMender(uint npc) => Services.Data.GetExcelSheet<ENpcBase>().GetRowOrDefault(npc) is { } b && b.ENpcData.Any(d => d.RowId == MenderTalk);
@@ -216,10 +309,15 @@ internal static class Upkeep
         }, 20_000, "The mender's window didn't open", ct);
         int before = LowestCondition();
         await Wait.Ms(500, ct);
-        RepairAll();
-        await Wait.For(() => GameUi.YesNo(true), 3000, ct);
-        await Wait.For(() => LowestCondition() > before, 8000, ct);
-        await Wait.Ms(500, ct);
+        if (before < 100)
+        {
+            RepairAll();
+            await Wait.For(() => GameUi.YesNo(true), 3000, ct);
+            await Wait.For(() => LowestCondition() > before, 8000, ct);
+            await Wait.Ms(500, ct);
+        }
+        // The window's Repair All only covers the list it shows, which is what you're wearing.
+        if (cfg.RepairEverything) await RepairSpares(true, WornSpares(), status, ct);
         GameUi.Close("Repair");
         await Wait.For(() => { GameUi.ClickTalk(); return GameUi.Ready; }, 10_000, ct);
     }

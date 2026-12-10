@@ -117,10 +117,12 @@ internal static class Chores
                 await Upkeep.Equip(c, status, ct);
                 return "Your best gear is on";
             case "repair":
-                int worn = Upkeep.LowestCondition();
-                if (worn >= 100) return "Nothing needs repairing";
+                int worn = Upkeep.LowestCondition(), spares = c.RepairEverything ? Upkeep.WornSpares().Count : 0;
+                if (worn >= 100 && spares == 0) return "Nothing needs repairing";
                 await Upkeep.Repair(c, status, ct);
-                return Upkeep.LowestCondition() > worn ? "Your gear is repaired" : throw new RunStopped("Your gear wasn't repaired");
+                int left = c.RepairEverything ? Upkeep.WornSpares().Count : 0;
+                if ((worn < 100 && Upkeep.LowestCondition() <= worn) || (spares > 0 && left == spares)) throw new RunStopped("Your gear wasn't repaired");
+                return left > 0 ? $"Your gear is repaired, apart from {Pieces(left)} in your bags and armoury chest" : "Your gear is repaired";
             case "materia":
                 int ready = Upkeep.ReadyForMateria();
                 if (ready == 0) return "Nothing you're wearing is at 100% spiritbond";

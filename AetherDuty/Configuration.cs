@@ -11,6 +11,8 @@ public enum EntryMode { DutySupport, Unsynced, Trust, Squadron, DutyFinder, Vari
 public enum GoalCount { ObtainedThisSession, HeldInTotal }
 public enum PlayMode { OneDuty, Playlist, Leveling }
 public enum RepairMode { Off, Myself, Mender }
+/// <summary>AsTheGame: where the new piece was. Bags leaves a piece a gear set still uses in the armoury chest.</summary>
+public enum TakenOffTo { AsTheGame, Armoury, Bags }
 /// <summary>Need also means greed or pass when the game doesn't allow more.</summary>
 public enum RollMode { Off, Need, Greed, Pass }
 public enum LearnMode { Off, Untradable, All }
@@ -155,7 +157,11 @@ public sealed class Configuration : IPluginConfiguration
     public bool EquipBest { get; set; }
     public GearSource GearFrom { get; set; } = GearSource.Game;
     public bool SaveGearset { get; set; }
+    /// <summary>Where gear goes that putting on your best gear took off.</summary>
+    public TakenOffTo TakenOff { get; set; } = TakenOffTo.AsTheGame;
     public RepairMode Repair { get; set; } = RepairMode.Off;
+    /// <summary>Also repair gear in the bags and armoury chest, not only what's worn.</summary>
+    public bool RepairEverything { get; set; }
     /// <summary>Repair once the most worn piece is below this percentage.</summary>
     public int RepairBelow { get; set; } = 40;
     /// <summary>Null = the one in your Grand Company's city.</summary>
@@ -311,6 +317,8 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Also clear drops the game put in the armoury chest.</summary>
     public bool ArmouryToo { get; set; }
     public bool KeepHighQuality { get; set; } = true;
+    /// <summary>Gear of these colours is never desynthesized or turned in, by the game's rarity: 2 green, 3 blue, 4 purple.</summary>
+    public HashSet<byte> KeepColours { get; set; } = new();
     /// <summary>Ask Gearsetter whether something would improve one of your gear sets, and keep it if so.</summary>
     public bool KeepUpgrades { get; set; }
 

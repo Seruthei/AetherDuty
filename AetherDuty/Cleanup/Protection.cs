@@ -74,6 +74,7 @@ public sealed class Protection(Configuration cfg, LootTables loot)
         if (bought.Contains(id)) return "you bought one";
         if (!everything && own.Contains(id)) return "you got one yourself";
         if (Services.Data.GetExcelSheet<Item>().GetRowOrDefault(id) is not { } item || item.EquipSlotCategory.RowId == 0) return "not gear";
+        if (cfg.KeepColours.Contains(item.Rarity)) return $"{Colour(item.Rarity)} gear, which you keep";
         if (Inventory.GearsetItems() is not { } sets) return "gear sets couldn't be read";
         if (sets.Contains(id)) return "in a gear set";
         // A piece in the armoury chest can only go if you had none at Start and a duty you ran drops it, whatever the other settings say.
@@ -136,6 +137,10 @@ public sealed class Protection(Configuration cfg, LootTables loot)
         // Only whole stacks can go, so one that also holds some you had before stays.
         return cfg.OnlyThisDutysLoot && stack > added ? "you had some before" : null;
     }
+
+    /// <summary>The colours gear can be kept by, with the game's rarity for each.</summary>
+    public static readonly (byte Rarity, string Name)[] Colours = [(2, "green"), (3, "blue"), (4, "purple")];
+    public static string Colour(byte rarity) => Colours.FirstOrDefault(c => c.Rarity == rarity).Name ?? "this colour of";
 
     public static bool CanTurnIn(uint id) => Services.Data.GetExcelSheet<Item>().GetRowOrDefault(id) is { } i && i.Rarity is 2 or 3 or 4;
 
