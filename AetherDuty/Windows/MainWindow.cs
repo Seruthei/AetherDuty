@@ -56,6 +56,9 @@ public sealed class MainWindow : AppWindow
     protected override object PageKey => page;
     protected override float? Progress => session.Running ? session.RouteProgress : null;
 
+    // Only a run that went wrong: recording a route has a red status line too, and that isn't a failure.
+    protected override bool Failed => session.Failed && !session.Running && !recorder.On;
+
     protected override void Tick()
     {
         if (notice is { } say) { notice = null; Toasts.Show(say); }

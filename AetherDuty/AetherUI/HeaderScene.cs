@@ -18,7 +18,8 @@ internal sealed class HeaderScene
     private float flow;      // 0 drifting, 1 streaming
     private float alarm;     // 0 fine, 1 failed
     private float travel;    // how far the stream has run: it speeds up and slows down smoothly
-    private double burstAt = -10;
+    private double burstAt = -10, failAt = -10;
+    private bool wasFailed;
     private bool wasRunning;
     private double last;
 
@@ -32,13 +33,15 @@ internal sealed class HeaderScene
         return ((x ^ (x >> 16)) & 0xFFFFFF) / (float)0x1000000;
     }
 
-    public void Draw(ImDrawListPtr dl, Vector2 pos, float w, float h, Vector2 crest, bool running, float? progress, bool failed)
+    public void Draw(ImDrawListPtr dl, Vector2 pos, float w, float h, Vector2 crest, bool running, float? progress, bool failed, ImDrawFlags corners)
     {
         double now = ImGui.GetTime();
         float dt = (float)Math.Clamp(now - last, 0, 0.1);
         last = now;
         if (wasRunning && !running && !failed) Burst();
         wasRunning = running;
+        if (failed && !wasFailed) failAt = now;
+        wasFailed = failed;
 
         bool moving = Looks.Motion;
         float ease = 1 - MathF.Exp(-dt * 3f);
@@ -51,6 +54,25 @@ internal sealed class HeaderScene
         Vector4 Tone(float mix) => Vector4.Lerp(Vector4.Lerp(Theme.GradientA, Theme.GradientB, mix), Theme.Red, alarm * 0.85f);
 
         dl.PushClipRect(pos + new Vector2(2 * s, 2 * s), pos + new Vector2(w - 2 * s, h), true);
+
+        // ---- failed: the whole header goes red, slowly breathing, with a hard flash the moment it happens
+        if (alarm > 0.01f)
+        {
+            float breath = moving ? 0.78f + 0.22f * MathF.Sin(t * 2.4f) : 1;
+            float struck = (float)(now - failAt), flash = moving && struck is >= 0 and < 0.7f ? 1 - struck / 0.7f : 0;
+            float k = alarm * a;
+            Paint.Gradient(dl, pos, pos + new Vector2(w, h), Theme.Red with { W = (0.30f * breath + 0.35f * flash) * k },
+                           Theme.Red with { W = (0.07f * breath + 0.25f * flash) * k }, Theme.Px(12), corners);
+            // Light pooling at the bottom, where everything is sinking to.
+            dl.AddRectFilledMultiColor(pos + new Vector2(0, h * 0.45f), pos + new Vector2(w, h),
+                                       Theme.U32(Theme.Red with { W = 0 }), Theme.U32(Theme.Red with { W = 0 }),
+                                       Theme.U32(Theme.Red with { W = 0.20f * breath * k }), Theme.U32(Theme.Red with { W = 0.30f * breath * k }));
+            dl.AddRectFilled(pos + new Vector2(0, h - 2.5f * s), pos + new Vector2(w, h), Theme.U32(Theme.Red with { W = (0.75f * breath + 0.25f * flash) * k }));
+            // A warning ring around the crest that beats outward.
+            float beat = moving ? t * 0.9f % 1f : 0.3f;
+            dl.AddCircle(crest, (19 + 12 * beat) * s, Theme.U32(Theme.Red with { W = 0.75f * (1 - beat) * k }), 40, 2 * s);
+            Paint.Glow(dl, crest, 46 * s, Theme.Red, (0.55f * breath + 0.4f * flash) * k);
+        }
 
         // ---- the stream: three ribbons of light that only show while something runs
         if (flow > 0.02f)
@@ -94,13 +116,13 @@ internal sealed class HeaderScene
                       + life * h * 0.30f * alarm;                      // sinking when something failed
             float twinkle = 0.55f + 0.45f * MathF.Sin(t * (1.3f + 2f * Hash(i, 5)) + seed * 50f);
             float fade = MathF.Sin(life * MathF.PI);                   // in and out, never popping
-            float alpha = fade * twinkle * depth * (0.42f + 0.25f * flow) * a;
+            float alpha = fade * twinkle * depth * (0.42f + 0.25f * flow + 0.30f * alarm) * a;
             if (alpha < 0.01f) continue;
             float size = (0.9f + 1.7f * depth) * s;
             var c = new Vector2(x, y);
             var tone = Tone(Hash(i, 6));
             dl.AddCircleFilled(c, size * 3.2f, Theme.U32(tone with { W = alpha * 0.22f }), 12);
-            dl.AddCircleFilled(c, size, Theme.U32(Vector4.Lerp(tone, Theme.White, 0.45f) with { W = alpha }), 10);
+            dl.AddCircleFilled(c, size, Theme.U32(Vector4.Lerp(tone, Theme.White, 0.45f * (1 - alarm)) with { W = alpha }), 10);
             // A short tail while streaming, so speed reads as speed.
             if (flow > 0.3f) dl.AddLine(c, c - new Vector2(size * 7 * flow, 0), Theme.U32(tone with { W = alpha * 0.45f }), size);
         }
@@ -115,23 +137,50 @@ internal sealed class HeaderScene
             dl.AddCircleFilled(head, 2.2f * s, Theme.U32(Theme.White with { W = 0.9f * flow * a }), 12);
         }
 
-        // ---- the burst: one ring and a sweep of light, once
+        // ---- the burst: the run is done. The whole header lights up, the line completes, light and sparks
+        // rush from the crest to the far end, and it all settles back to the drift.
+        const float Long = 2.2f;
         float since = (float)(now - burstAt);
-        if (moving && since is >= 0 and < 1.4f)
+        if (moving && since is >= 0 and < Long)
         {
-            float k = since / 1.4f, outE = 1 - (1 - k) * (1 - k) * (1 - k);
+            float k = since / Long, outE = 1 - MathF.Pow(1 - k, 3), fade = (1 - k) * (1 - k);
             var lit = Vector4.Lerp(Tone(0.5f), Theme.White, 0.35f);
-            dl.AddCircle(crest, (18 + 90 * outE) * s, Theme.U32(lit with { W = 0.55f * (1 - k) * a }), 48, (2.5f - 1.5f * k) * s);
-            dl.AddCircle(crest, (18 + 46 * outE) * s, Theme.U32(lit with { W = 0.30f * (1 - k) * a }), 40, 1.2f * s);
-            // The sweep: a soft band of light that crosses the header once.
-            float sx = pos.X + outE * (w + 160 * s) - 80 * s, band = 90 * s;
-            Paint.Gradient(dl, new Vector2(sx - band, pos.Y), new Vector2(sx, pos.Y + h), lit with { W = 0 }, lit with { W = 0.13f * (1 - k) * a });
-            Paint.Gradient(dl, new Vector2(sx, pos.Y), new Vector2(sx + band * 0.35f, pos.Y + h), lit with { W = 0.13f * (1 - k) * a }, lit with { W = 0 });
-            for (int i = 0; i < 12; i++)
+            var hot = Vector4.Lerp(Tone(0.5f), Theme.White, 0.8f);
+
+            // The header itself flashes in the look's color, brightest at the start.
+            float flash = MathF.Max(0, 1 - since / 0.9f);
+            Paint.Gradient(dl, pos, pos + new Vector2(w, h), Tone(0) with { W = (0.42f * flash + 0.14f * fade) * a },
+                           Tone(1) with { W = (0.30f * flash + 0.08f * fade) * a }, Theme.Px(12), corners);
+
+            // The progress line, complete from edge to edge, glowing and then letting go.
+            Paint.Brand(dl, pos + new Vector2(0, h - 3.5f * s), pos + new Vector2(w, h), 0, 0.5f, fade * a);
+            dl.AddRectFilledMultiColor(pos + new Vector2(0, h * 0.5f), pos + new Vector2(w, h),
+                                       Theme.U32(lit with { W = 0 }), Theme.U32(lit with { W = 0 }),
+                                       Theme.U32(lit with { W = 0.22f * fade * a }), Theme.U32(lit with { W = 0.22f * fade * a }));
+
+            // A wave of light that crosses the header once, with a bright leading edge.
+            float sx = pos.X + outE * (w + 260 * s) - 60 * s, band = 220 * s;
+            Paint.Gradient(dl, new Vector2(sx - band, pos.Y), new Vector2(sx, pos.Y + h), hot with { W = 0 }, hot with { W = 0.42f * (1 - k) * a });
+            Paint.Gradient(dl, new Vector2(sx, pos.Y), new Vector2(sx + band * 0.18f, pos.Y + h), hot with { W = 0.42f * (1 - k) * a }, hot with { W = 0 });
+            dl.AddLine(new Vector2(sx, pos.Y), new Vector2(sx, pos.Y + h), Theme.U32(Theme.White with { W = 0.55f * (1 - k) * a }), 1.5f * s);
+
+            // The crest flares, and two rings leave it.
+            Paint.Glow(dl, crest, (40 + 50 * outE) * s, hot, 0.9f * fade * a);
+            dl.AddCircle(crest, (18 + 130 * outE) * s, Theme.U32(lit with { W = 0.70f * (1 - k) * a }), 64, (4f - 3f * k) * s);
+            dl.AddCircle(crest, (18 + 70 * outE) * s, Theme.U32(hot with { W = 0.45f * (1 - k) * a }), 48, 1.6f * s);
+
+            // Sparks thrown the length of the header, each with a tail.
+            for (int i = 0; i < 36; i++)
             {
-                float ang = i / 12f * MathF.Tau + Hash(i, 9) * 0.5f, far = (22 + (60 + 50 * Hash(i, 8)) * outE) * s;
-                var at = crest + new Vector2(MathF.Cos(ang), MathF.Sin(ang) * 0.6f) * far;
-                dl.AddCircleFilled(at, (2.2f - 1.4f * k) * s, Theme.U32(Theme.White with { W = 0.8f * (1 - k) * a }), 10);
+                float speed = 0.45f + 0.75f * Hash(i, 8), rise = (Hash(i, 9) - 0.5f) * h * 0.95f;
+                float far = outE * speed * (w - crest.X + pos.X);
+                var at = new Vector2(crest.X + far, crest.Y + rise * MathF.Min(1, outE * 2.2f));
+                float size = (1.3f + 1.9f * Hash(i, 10)) * (1 - 0.6f * k) * s;
+                float alpha = (1 - k) * (0.55f + 0.45f * Hash(i, 11)) * a;
+                var tone = Vector4.Lerp(Tone(Hash(i, 6)), Theme.White, 0.5f);
+                dl.AddLine(at, at - new Vector2((28 + 60 * speed) * (1 - k) * s, rise * 0.05f), Theme.U32(tone with { W = alpha * 0.5f }), size);
+                dl.AddCircleFilled(at, size * 3f, Theme.U32(tone with { W = alpha * 0.22f }), 12);
+                dl.AddCircleFilled(at, size, Theme.U32(Theme.White with { W = alpha }), 10);
             }
         }
 

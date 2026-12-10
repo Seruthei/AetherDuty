@@ -125,6 +125,12 @@ public abstract class AppWindow : Window
     /// <summary>Progress from 0 to 1 along the bottom of the header, or null when nothing is running.</summary>
     protected virtual float? Progress => null;
 
+    /// <summary>
+    /// Something went wrong and nothing is running: the header turns red until this is false again.
+    /// By default that is whenever the status line is red. Override it if red means something else to you.
+    /// </summary>
+    protected virtual bool Failed => Progress == null && Status.Color == Theme.Red;
+
     protected virtual ImGuiWindowFlags PageFlags => ImGuiWindowFlags.None;
 
     /// <summary>Called inside the scrolling area before the page, for anything that reads or sets the scroll position.</summary>
@@ -243,7 +249,8 @@ public abstract class AppWindow : Window
         Paint.Gradient(dl, pos, pos + new Vector2(w, h), Theme.Alpha(Theme.Accent, 0.13f), Theme.Alpha(Theme.Blue, 0.015f), Theme.Px(12),
                       Minimized ? ImDrawFlags.RoundCornersAll : ImDrawFlags.RoundCornersTop);
         // The living part: aether off the crest that shows whether something is running, done or failed.
-        scene.Draw(dl, pos, w, h, pos + new Vector2(34 * s, h * 0.5f), Progress != null, Progress, Status.Color == Theme.Red);
+        scene.Draw(dl, pos, w, h, pos + new Vector2(34 * s, h * 0.5f), Progress != null, Progress, Failed,
+                   Minimized ? ImDrawFlags.RoundCornersAll : ImDrawFlags.RoundCornersTop);
         if (!Minimized) dl.AddLine(pos + new Vector2(0, h), pos + new Vector2(w, h), Theme.U32(Theme.Border), 1f);
         if (Progress is { } p)
         {
