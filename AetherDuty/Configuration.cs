@@ -30,7 +30,7 @@ public enum GearSource { Game, Gearsetter, Stylist }
 /// <summary>What's done after a run, in the usual order. Saved as numbers, so new ones go at the end.</summary>
 public enum AfterRun { Learn, Open, Store, Desynth, Discard, Cards, TurnIn, Seals }
 /// <summary>What's done before a run, in the usual order. Saved as numbers, so new ones go at the end.</summary>
-public enum BeforeRun { Commands, Shop, Retainers, Characters, Gear, Repair, Materia }
+public enum BeforeRun { Commands, Shop, Retainers, Characters, Gear, Repair, Materia, Sell }
 
 /// <summary>Who sends retainers out.</summary>
 public enum RetainerWork { AutoRetainer, AetherDuty }
@@ -184,6 +184,9 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Knightshopper's number for the currency. 7 is tomestones.</summary>
     public int ShopCurrency { get; set; } = 7;
     public int ShopEvery { get; set; } = 10;
+    /// <summary>Let AutoSeller sell and reprice through your retainers.</summary>
+    public bool Sell { get; set; }
+    public int SellEvery { get; set; } = 5;
     /// <summary>Send retainers out again when they're back.</summary>
     public bool Retainers { get; set; }
     public RetainerWork RetainersBy { get; set; } = RetainerWork.AutoRetainer;

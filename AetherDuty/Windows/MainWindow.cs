@@ -1068,6 +1068,14 @@ public sealed class MainWindow : AppWindow
             form.Select("Currency to spend", Math.Max(0, Array.FindIndex(Shopping.Currencies, c => c.Id == cfg.ShopCurrency)), v => cfg.ShopCurrency = Shopping.Currencies[v].Id, Shopping.Currencies.Select(c => c.Name).ToList(), sub: true);
             form.Number("Runs in between", cfg.ShopEvery, v => cfg.ShopEvery = v, 1, 100, sub: true);
         }, open: cfg.Shop);
+        form.Section("Selling", FontAwesomeIcon.Coins, () =>
+        {
+            form.Toggle("Sell with AutoSeller", cfg.Sell, v => cfg.Sell = v,
+                        "AutoSeller is a separate plugin by XeldarAlz. It goes to a summoning bell, then sells and reprices through your retainers the way you set it up there. Set it up first.");
+            if (!cfg.Sell) return;
+            form.Number("Runs in between", cfg.SellEvery, v => cfg.SellEvery = v, 1, 100, sub: true);
+            if (!Ipc.AutoSellerInstalled) form.Note("AutoSeller isn't installed or enabled.", Theme.Amber);
+        }, open: cfg.Sell);
         form.Section("Waiting and commands", FontAwesomeIcon.Terminal, () =>
         {
             form.Select("Where to wait between runs", (int)cfg.WaitAt, v => cfg.WaitAt = (WaitPlace)v, ["Wherever I am", "Inn room", "My house", "Shared house", "Free company house", "Apartment", "Squadron barracks"],
@@ -1631,7 +1639,7 @@ public sealed class MainWindow : AppWindow
         });
         form.Section("Other plugins", FontAwesomeIcon.Plug, () =>
         {
-            form.Custom("plugins vnavmesh BossMod Wrath Combo Rotation Solver Lifestream AutoRetainer Gearsetter Stylist GlamourLog Knightshopper", () =>
+            form.Custom("plugins vnavmesh BossMod Wrath Combo Rotation Solver Lifestream AutoRetainer Gearsetter Stylist GlamourLog Knightshopper AutoSeller", () =>
             {
                 Dependency("vnavmesh", Ipc.NavInstalled, "walks");
                 Dependency("BossMod", Ipc.BossModInstalled, "moves, dodges and attacks");
@@ -1642,6 +1650,7 @@ public sealed class MainWindow : AppWindow
                 Dependency("Gearsetter", Ipc.GearsetterInstalled, "knows which gear is an upgrade", optional: true);
                 Dependency("Stylist", Ipc.StylistInstalled, "can choose your best gear", optional: true);
                 Dependency("Knightshopper", Ipc.KnightshopperInstalled, "buys what's on your list", optional: true);
+                Dependency("AutoSeller", Ipc.AutoSellerInstalled, "sells through your retainers", optional: true);
                 Dependency("GlamourLog", Ipc.GlamourLogInstalled, "fills the glamour dresser", optional: true);
                 return false;
             });

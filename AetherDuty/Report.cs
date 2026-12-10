@@ -23,7 +23,7 @@ public static class Report
     /// <summary>GitHub refuses longer links, and signing in first makes them longer still.</summary>
     private const int LongestLink = 4500;
 
-    private static readonly string[] Related = ["vnavmesh", "BossMod", "BossModReborn", "WrathCombo", "Lifestream", "AutoRetainer", "AutoDuty", "RotationSolver", "PandorasBox", "YesAlready", "TextAdvance", "SkipCutscene", "LazyLoot", "Gearsetter", "Stylist", "Knightshopper", "GlamourLog"];
+    private static readonly string[] Related = ["vnavmesh", "BossMod", "BossModReborn", "WrathCombo", "Lifestream", "AutoRetainer", "AutoDuty", "RotationSolver", "PandorasBox", "YesAlready", "TextAdvance", "SkipCutscene", "LazyLoot", "Gearsetter", "Stylist", "Knightshopper", "GlamourLog", "AutoSeller"];
 
     private static string Version => typeof(Report).Assembly.GetName().Version?.ToString(3) ?? "?";
 

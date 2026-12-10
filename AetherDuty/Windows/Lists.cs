@@ -91,7 +91,7 @@ internal sealed class Lists(Configuration cfg)
     private static string Name(BeforeRun s) => s switch
     {
         BeforeRun.Commands => "Commands between runs", BeforeRun.Shop => "Shopping", BeforeRun.Retainers => "Retainers", BeforeRun.Characters => "Other characters",
-        BeforeRun.Gear => "Put on best gear", BeforeRun.Repair => "Repair", _ => "Extract materia",
+        BeforeRun.Gear => "Put on best gear", BeforeRun.Repair => "Repair", BeforeRun.Sell => "Sell with AutoSeller", _ => "Extract materia",
     };
 
     private bool On(AfterRun s) => s switch
@@ -103,7 +103,7 @@ internal sealed class Lists(Configuration cfg)
     private bool On(BeforeRun s) => s switch
     {
         BeforeRun.Commands => cfg.CommandsBetween.Trim().Length > 0, BeforeRun.Shop => cfg.Shop, BeforeRun.Retainers => cfg.Retainers, BeforeRun.Characters => cfg.MultiMode,
-        BeforeRun.Gear => cfg.EquipBest, BeforeRun.Repair => cfg.Repair != RepairMode.Off, _ => cfg.ExtractMateria,
+        BeforeRun.Gear => cfg.EquipBest, BeforeRun.Repair => cfg.Repair != RepairMode.Off, BeforeRun.Sell => cfg.Sell, _ => cfg.ExtractMateria,
     };
 
     public bool Steps()

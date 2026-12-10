@@ -21,6 +21,7 @@ internal static class Chores
         new("materia", "Extract materia", FontAwesomeIcon.Gem, "From worn gear at 100% spiritbond.", Others: ["extract"]),
         new("retainers", "Retainers", FontAwesomeIcon.Bell, "Goes to a summoning bell and sends them out again, the way you chose below.", Others: ["retainer"]),
         new("shop", "Shopping", FontAwesomeIcon.ShoppingCart, "Has Knightshopper buy your list for the currency you chose.", Others: ["shopping"]),
+        new("sell", "Sell with AutoSeller", FontAwesomeIcon.Coins, "Has AutoSeller sell and reprice through your retainers, the way it's set up.", Others: ["selling", "autoseller"]),
         new("learn", "Learn unlocks", FontAwesomeIcon.BookOpen, "Cards, minions and so on you picked up since Start and don't have yet."),
         new("open", "Open coffers", FontAwesomeIcon.BoxOpen, "Gear coffers you picked up since Start.", Others: ["coffers"]),
         new("store", "Store gear", FontAwesomeIcon.Archive, "In the armoire, the glamour dresser or both, as chosen below. The armoire if neither is on."),
@@ -69,6 +70,7 @@ internal static class Chores
         c.Discard = key == "discard";
         c.Retainers = key == "retainers";
         c.Shop = key == "shop";
+        c.Sell = key == "sell";
         c.MultiMode = false;
         if (key != "turnin") c.SpendSeals = key == "seals";
     });
@@ -84,6 +86,7 @@ internal static class Chores
             "gear" or "repair" => Upkeep.Problem(c),
             "retainers" => Retainers.Problem(c),
             "shop" => Shopping.Problem(c),
+            "sell" => Selling.Problem(c),
             "store" => Storage.Problem(c),
             "cards" => Cards.Problem(c),
             "desynth" => Desynth.Unlocked ? null : "Desynthesis isn't unlocked on this character",
@@ -105,6 +108,7 @@ internal static class Chores
         // What gave up during the runs gets another try.
         Retainers.Start();
         Shopping.Start();
+        Selling.Start();
         Storage.Start();
         Cards.Start();
         TurnIn.Start();
@@ -158,6 +162,9 @@ internal static class Chores
             case "shop":
                 await Shopping.Run(c, Math.Max(1, c.ShopEvery), protection, status, ct);
                 return Done("shopping", Shopping.GaveUp);
+            case "sell":
+                await Selling.Run(c, 0, status, ct, now: true);
+                return Done("selling", Selling.GaveUp);
             case "gc":
                 status("Going to your Grand Company");
                 await Travel.ToGrandCompany(ct);

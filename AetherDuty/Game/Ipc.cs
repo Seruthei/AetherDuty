@@ -162,6 +162,10 @@ internal static class Ipc
     public static void ShopCancel(Guid order) =>
         Try("Knightshopper cancel", () => Services.PluginInterface.GetIpcSubscriber<Guid, bool>("Knightshopper.Purchase.Cancel").InvokeFunc(order));
 
+    /// <summary>AutoSeller (by XeldarAlz) only shares whether it's working. Runs start and stop with its /asell command.</summary>
+    public static bool AutoSellerInstalled => Services.PluginInterface.GetIpcSubscriber<bool>("AutoSeller.Workflow.IsBusy").HasFunction;
+    public static bool AutoSellerBusy => Ask("AutoSeller.Workflow.IsBusy");
+
     public static bool LifestreamInstalled => Services.PluginInterface.GetIpcSubscriber<bool>("Lifestream.IsBusy").HasFunction;
     public static bool LifestreamBusy => Ask("Lifestream.IsBusy");
     public static void LifestreamAbort() => Do("Lifestream.Abort");

@@ -178,7 +178,7 @@ public sealed class Session : IDisposable
         if (cfg.TurnIn && TurnIn.Problem() is { } t) p.Add(new Problem(t, new Fix("Turn off turn-ins", c => c.TurnIn = false)));
         if (Seals.Problem(cfg) is { } seals) p.Add(new Problem(seals, between));
         if (Upkeep.Problem(cfg) is { } u) p.Add(new Problem(u, between));
-        foreach (var problem in new[] { Retainers.Problem(cfg), Shopping.Problem(cfg), OtherCharacters.Problem(cfg), Storage.Problem(cfg), Cards.Problem(cfg) }) if (problem != null) p.Add(new Problem(problem, between));
+        foreach (var problem in new[] { Retainers.Problem(cfg), Shopping.Problem(cfg), Selling.Problem(cfg), OtherCharacters.Problem(cfg), Storage.Problem(cfg), Cards.Problem(cfg) }) if (problem != null) p.Add(new Problem(problem, between));
         if (cfg.AtEnd is AtEnd.MultiMode or AtEnd.NightMode && !Ipc.AutoRetainerInstalled) p.Add(new Problem("Handing over to AutoRetainer at the end needs that plugin", new Fix("Do nothing at the end", c => c.AtEnd = AtEnd.Nothing)));
         if (cfg.StopWhenStored && !Ipc.GlamourLogInstalled) p.Add(new Problem("Stopping when everything is stored needs the GlamourLog plugin", new Fix("Turn it off", c => c.StopWhenStored = false)));
         if (cfg.WaitAt != WaitPlace.Nowhere && !Ipc.LifestreamInstalled) p.Add(new Problem("Waiting at an inn, house or barracks needs the Lifestream plugin", new Fix("Wait where I am", c => c.WaitAt = WaitPlace.Nowhere)));
@@ -345,6 +345,7 @@ public sealed class Session : IDisposable
         roller.Start();
         Retainers.Start();
         Shopping.Start();
+        Selling.Start();
         OtherCharacters.Start(cfg);
         Connection.Start();
         Storage.Start();
@@ -417,6 +418,7 @@ public sealed class Session : IDisposable
         BossModules.Restore(cfg);
         Retainers.LetGo();
         Shopping.LetGo();
+        Selling.LetGo();
         OtherCharacters.LetGo();
         if (Services.Framework.IsInFrameworkUpdateThread && GameUi.InDuty) Chat.ExecuteCommand("/automove off");
     }
@@ -1078,13 +1080,14 @@ public sealed class Session : IDisposable
         foreach (var step in Order.Before(cfg))
         {
             Goals.Tick(force: true);
-            receiving = step is BeforeRun.Shop or BeforeRun.Retainers;
+            receiving = step is BeforeRun.Shop or BeforeRun.Retainers or BeforeRun.Sell;
             try
             {
                 switch (step)
                 {
                     case BeforeRun.Commands: if (RunsDone > 0) await Commands(cfg.CommandsBetween, ct); break;
                     case BeforeRun.Shop: await Shopping.Run(cfg, RunsDone, protection, say, ct); break;
+                    case BeforeRun.Sell: await Selling.Run(cfg, RunsDone, say, ct); break;
                     case BeforeRun.Retainers: await Retainers.Run(cfg, say, ct); break;
                     case BeforeRun.Characters: await OtherCharacters.Run(cfg, say, ct); break;
                     case BeforeRun.Gear: if (cfg.EquipBest) await Upkeep.Equip(cfg, say, ct); break;
