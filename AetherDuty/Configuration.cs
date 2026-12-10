@@ -70,6 +70,13 @@ public sealed class Profile
 /// <summary>What to do when a run is stuck for good. Restarting counts as a failed run.</summary>
 public enum StuckMode { Restart, Pause }
 
+/// <summary>A job to level in Leveling mode, and the level to take it to.</summary>
+public sealed class JobTarget
+{
+    public uint Job { get; set; }
+    public int Level { get; set; } = 100;
+}
+
 public sealed class PlaylistEntry
 {
     public uint Duty { get; set; }
@@ -110,6 +117,9 @@ public sealed class Configuration : IPluginConfiguration
     public bool DrawRunRoute { get; set; }
     /// <summary>Level with Trust where there is one, instead of Duty Support.</summary>
     public bool LevelWithTrust { get; set; }
+    /// <summary>Leveling goes through Jobs in turn, switching gear sets, instead of staying on the job you're on. Off by default.</summary>
+    public bool SwitchJobs { get; set; }
+    public List<JobTarget> Jobs { get; set; } = new();
     /// <summary>Take the Trust members with the lowest level. Off = the picked ones first.</summary>
     public bool TrustLowest { get; set; } = true;
     public HashSet<uint> TrustMembers { get; set; } = new();

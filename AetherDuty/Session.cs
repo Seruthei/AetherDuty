@@ -170,7 +170,10 @@ public sealed class Session : IDisposable
                     else p.Add(new Problem("A duty in the playlist no longer has a route", new Fix("Remove it", c => c.Playlist.RemoveAll(gone => catalog.Find(gone.Duty) == null))));
                 break;
             case PlayMode.Leveling:
-                if (Services.PlayerState.Level >= MaxLevel()) p.Add("This job is at its highest level; switch to one that still needs experience");
+                if (LevelingJobs && JobPlan.Problem(cfg) is { } jobs) p.Add(jobs);
+                // Another job is put on at Start, so what this one can run doesn't matter.
+                else if (LevelingJobs && JobPlan.Next(cfg)?.Job != Services.PlayerState.ClassJob.RowId) { }
+                else if (Services.PlayerState.Level >= MaxLevel()) p.Add("This job is at its highest level; switch to one that still needs experience");
                 else if (!GameUi.InDuty && catalog.ForLeveling() == null) p.Add("There's no Duty Support dungeon your current job can run for leveling");
                 break;
         }
@@ -242,6 +245,9 @@ public sealed class Session : IDisposable
                 : $"The route for {d.Name} needs steps AetherDuty can't do yet: " + string.Join(", ", route.File.Missing);
     }
 
+    /// <summary>Leveling with Then other jobs on.</summary>
+    private bool LevelingJobs => cfg.SwitchJobs && cfg.Mode == PlayMode.Leveling;
+
     internal static unsafe int MaxLevel() => FFXIVClientStructs.FFXIV.Client.Game.UI.PlayerState.Instance()->GetCurrentClassJobMaxLevel();
 
     // ---------------- when to stop ----------------
@@ -249,7 +255,8 @@ public sealed class Session : IDisposable
     /// <summary>A level, item level or rested EXP limit that's been reached, or null.</summary>
     private string? Reached()
     {
-        if (cfg.StopAtLevel && Services.PlayerState.Level >= cfg.StopLevel) return $"Your job is level {Services.PlayerState.Level}, and runs stop at {cfg.StopLevel}";
+        // A job list has its own levels, so the single one doesn't count then.
+        if (cfg.StopAtLevel && !LevelingJobs && Services.PlayerState.Level >= cfg.StopLevel) return $"Your job is level {Services.PlayerState.Level}, and runs stop at {cfg.StopLevel}";
         if (cfg.StopAtItemLevel && Inventory.EquippedItemLevel() is var il && il >= cfg.StopItemLevel) return $"Your gear averages item level {il}, and runs stop at {cfg.StopItemLevel}";
         if (cfg.StopWithoutRested && Services.PlayerState.BaseRestedExperience == 0) return "You have no rested EXP left, and runs stop without it";
         if (cfg.StopSpells.Count > 0 && cfg.StopSpells.All(BlueMage.Learned)) return "You've learned every Blue Mage spell on your list";
@@ -798,6 +805,8 @@ public sealed class Session : IDisposable
                     if (!OtherCharacters.Home) throw new RunStopped("You're not on the character the runs started on");
                     Travel.Tickets = cfg.UseTickets;
                     Goals.Tick(force: true);
+                    // Only with Then other jobs on: the next job on the list once this one is at its level.
+                    if (await JobPlan.SwitchIfDue(cfg, s => Status = s, ct) is { } allLeveled) { end = allLeveled; break; }
                     if ((Goals.Reached() ?? Reached()) is { } met) { end = met; break; }
                     if (StopAfterRun) { end = $"Stopped after {Count(RunsDone)}"; break; }
                     if (BreakWanted) { await Break(ct); continue; }

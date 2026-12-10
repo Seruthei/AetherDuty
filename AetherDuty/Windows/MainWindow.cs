@@ -623,13 +623,27 @@ public sealed class MainWindow : AppWindow
                 Widgets.Muted("Trust levels its members along with you. It starts at level 71; below that, Duty Support is used. If no party can be made for a dungeon, a lower one is run.");
                 TrustOptions();
             }
-            bool stop = cfg.StopAtLevel;
-            if (Widgets.ToggleRow("Stop at a level", ref stop)) Set(() => cfg.StopAtLevel = stop);
-            if (stop)
+            // The job list has a level for each job, so the single one is only offered without it.
+            if (!cfg.SwitchJobs)
             {
-                int level = cfg.StopLevel;
-                if (Widgets.Number("##level", ref level, 2, 100)) Set(() => cfg.StopLevel = level);
+                bool stop = cfg.StopAtLevel;
+                if (Widgets.ToggleRow("Stop at a level", ref stop)) Set(() => cfg.StopAtLevel = stop);
+                if (stop)
+                {
+                    int level = cfg.StopLevel;
+                    if (Widgets.Number("##level", ref level, 2, 100)) Set(() => cfg.StopLevel = level);
+                }
             }
+            bool jobs = cfg.SwitchJobs;
+            if (Widgets.ToggleRow("Level other jobs after this one", ref jobs))
+                Set(() =>
+                {
+                    cfg.SwitchJobs = jobs;
+                    // Starts from the job you're on, to the level you had set.
+                    if (jobs && cfg.Jobs.Count == 0)
+                        cfg.Jobs.Add(new JobTarget { Job = Services.PlayerState.ClassJob.RowId, Level = cfg.StopAtLevel ? cfg.StopLevel : 100 });
+                });
+            if (cfg.SwitchJobs) JobList();
             bool equip = cfg.EquipBest;
             if (Widgets.ToggleRow("Put on my best gear before each run", ref equip)) Set(() => cfg.EquipBest = equip);
             Coffers();
@@ -641,6 +655,48 @@ public sealed class MainWindow : AppWindow
             Toasts.Show($"Switched to One duty: {other.Name}");
         }
         GoalCard(width);
+    }
+
+    /// <summary>The jobs Leveling goes through, each to its level, top first.</summary>
+    private void JobList()
+    {
+        Widgets.Muted("Each job is leveled to its level in turn, from the top. Between runs AetherDuty puts on the next job's gear set, so each job needs one. The runs stop after the last.");
+        var choices = Duty.JobPlan.Choices();
+        var names = choices.Select(c => Duty.JobPlan.Name(c.RowId)).ToList();
+        var next = Duty.JobPlan.Next(cfg);
+        int remove = -1, up = -1;
+        for (int i = 0; i < cfg.Jobs.Count; i++)
+        {
+            var t = cfg.Jobs[i];
+            ImGui.PushID(i);
+            int sel = Math.Max(0, choices.FindIndex(c => c.RowId == t.Job));
+            if (Widgets.Select("##job", ref sel, names, Theme.Px(150))) { uint job = choices[sel].RowId; Set(() => t.Job = job); }
+            ImGui.SameLine();
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextColored(Theme.TextMuted, "to level");
+            ImGui.SameLine();
+            int lv = t.Level;
+            if (Widgets.Number("##lv", ref lv, 2, 100, width: Theme.Px(90))) Set(() => t.Level = lv);
+            ImGui.SameLine();
+            int now = Duty.JobPlan.Level(t.Job);
+            ImGui.AlignTextToFramePadding();
+            if (now == 0) ImGui.TextColored(Theme.Amber, "not unlocked");
+            else if (now >= t.Level) ImGui.TextColored(Theme.Teal, $"done ({now})");
+            else if (Duty.JobPlan.GearsetFor(t.Job) == null) ImGui.TextColored(Theme.Amber, $"level {now}, no gear set");
+            else ImGui.TextColored(ReferenceEquals(t, next) ? Theme.Blue : Theme.TextFaint, ReferenceEquals(t, next) ? $"level {now}, next" : $"level {now}");
+            ImGui.SameLine();
+            if (i > 0 && Widgets.IconButton("up", FontAwesomeIcon.ArrowUp, "Earlier")) up = i;
+            ImGui.SameLine();
+            if (Widgets.IconButton("remove", FontAwesomeIcon.Times, "Remove")) remove = i;
+            ImGui.PopID();
+        }
+        if (up > 0) Set(() => (cfg.Jobs[up - 1], cfg.Jobs[up]) = (cfg.Jobs[up], cfg.Jobs[up - 1]));
+        if (remove >= 0) Set(() => cfg.Jobs.RemoveAt(remove));
+        if (Widgets.Button("Add a job", ButtonKind.Ghost, small: true, icon: FontAwesomeIcon.Plus))
+        {
+            uint job = choices.FirstOrDefault(c => !cfg.Jobs.Exists(j => j.Job == c.RowId)).RowId;
+            Set(() => cfg.Jobs.Add(new JobTarget { Job = job }));
+        }
     }
 
     private void GoalCard(float width)

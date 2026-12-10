@@ -51,6 +51,8 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
 ## What it does
 
 - **Running:** one duty, a playlist, or leveling that picks the dungeon with the most EXP for your job and gear.
+- **Leveling several jobs:** list jobs and the level for each, like Ninja to 80 and then Warrior. Between runs it puts on the next
+  job's gear set and carries on. Off until you turn it on.
 - **EXP:** compares what the dungeons your job can do give, and about how many runs the next level takes. It counts the
   bonuses you have active, like the Armoury Bonus, rested EXP, earrings, food and Free Company buffs. History and the summary show
   what you really got, and how much of it came from bonuses.
