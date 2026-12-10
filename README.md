@@ -105,6 +105,8 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
 - **When you're away:** flashes the taskbar and can post to a Discord webhook of your own when the runs end or need you. It
   pauses when a GM is nearby or writes to you, and for tells if you turn that on.
 - **Trouble spots:** History shows the route steps where runs die, get stuck or fail most often.
+- **Search:** Settings, Between runs and Goals each have a search box for their settings, and History can search your runs by
+  duty, job, date or what went wrong, or show only the ones that didn't complete.
 - **Quick setups:** Level a job, Farm one item, or Gil and seals, each set up with one click.
 - **Profiles:** save your settings under a name and switch between them. The items you keep stay safe in all of them.
 - **Other plugins:** can start and stop runs, do a chore, change settings, or ask for a break between runs. The calls are listed in

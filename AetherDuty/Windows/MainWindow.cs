@@ -26,7 +26,9 @@ public sealed class MainWindow : AppWindow
     private readonly RouteUpdates updates;
     private readonly RouteRecorder recorder;
     private readonly ReportPage report;
-    private Page page = Page.Run;
+    private Page page = Page.Run, shownPage = Page.Run;
+    private string historySearch = "";
+    private bool historyTrouble;
     private string dutySearch = "", lootSearch = "";
     private readonly SettingsForm form = new();
     private readonly Lists lists;
@@ -123,6 +125,12 @@ public sealed class MainWindow : AppWindow
 
     protected override void DrawPage(float width)
     {
+        // Each page starts with an empty search box, not what was typed on another page.
+        if (page != shownPage)
+        {
+            (shownPage, historySearch, historyTrouble) = (page, "", false);
+            form.ClearSearch();
+        }
         switch (page)
         {
             case Page.Run: DrawRun(width); break;
@@ -657,6 +665,11 @@ public sealed class MainWindow : AppWindow
         GoalCard(width);
     }
 
+    /// <summary>When something done every few runs happens, counted from Start, in words.</summary>
+    private static string Every(int n, string does) => n <= 1
+        ? $"{does} after every run."
+        : $"{does} after run {n}, {n * 2}, {n * 3} and so on, counted from when you press Start. Not before the first run.";
+
     /// <summary>The jobs Leveling goes through, each to its level, top first.</summary>
     private void JobList()
     {
@@ -965,7 +978,7 @@ public sealed class MainWindow : AppWindow
     private void DrawGoals(float width)
     {
         Widgets.PageTitle("Goals & stopping", "When runs end, and the items that are safe from AetherDuty's desynthesis and turn-ins.");
-        form.Begin(width, null);
+        form.Begin(width);
         form.Section("Loot goals", FontAwesomeIcon.FlagCheckered, () =>
         {
             form.Choice("Stop when I have", cfg.NeedAllGoals ? 1 : 0, v => cfg.NeedAllGoals = v == 1, ["Any goal", "All goals"]);
@@ -1011,7 +1024,10 @@ public sealed class MainWindow : AppWindow
             form.Text("My own sound", cfg.SoundFile, v => cfg.SoundFile = Sounds.Clean(v), "The path to a .wav file. Leave it empty for the game's sound.", @"C:\Sounds\done.wav", sub: true);
             form.Button("Hear it", "Play", () => { if (!Sounds.Play(cfg.SoundFile)) Toasts.Show("That file can't be played, so you hear the game's sound", Theme.Amber); }, sub: true);
         }, open: false);
+        bool searching = form.Searching;
         if (form.End()) Set(() => { });
+        // While searching, only the settings that match show.
+        if (searching) return;
 
         var ids = cfg.Goals.Select(g => g.ItemId).Concat(cfg.KeptItems).Distinct().ToList();
         if (ids.Count == 0)
@@ -1047,8 +1063,9 @@ public sealed class MainWindow : AppWindow
     private void DrawCleanup(float width)
     {
         Widgets.PageTitle("Between runs", "Getting ready for the next run, and what happens to the gear you pick up.");
-        ChoreCard(width);
-        form.Begin(width, null);
+        form.Begin(width);
+        // While searching, only the settings that match show.
+        if (!form.Searching) ChoreCard(width);
         form.Section("Before each run", FontAwesomeIcon.Tools, () =>
         {
             form.Toggle("Put on my best gear", cfg.EquipBest, v => cfg.EquipBest = v, "Before anything is desynthesized or turned in.");
@@ -1122,14 +1139,14 @@ public sealed class MainWindow : AppWindow
                         "Knightshopper is a separate plugin. Make a list for the currency there first. What it buys is never desynthesized, turned in or discarded during these runs.");
             if (!cfg.Shop) return;
             form.Select("Currency to spend", Math.Max(0, Array.FindIndex(Shopping.Currencies, c => c.Id == cfg.ShopCurrency)), v => cfg.ShopCurrency = Shopping.Currencies[v].Id, Shopping.Currencies.Select(c => c.Name).ToList(), sub: true);
-            form.Number("Runs in between", cfg.ShopEvery, v => cfg.ShopEvery = v, 1, 100, sub: true);
+            form.Number("Shop after every ... runs", cfg.ShopEvery, v => cfg.ShopEvery = v, 1, 100, Every(cfg.ShopEvery, "Shops"), sub: true);
         }, open: cfg.Shop);
         form.Section("Selling", FontAwesomeIcon.Coins, () =>
         {
             form.Toggle("Sell with AutoSeller", cfg.Sell, v => cfg.Sell = v,
                         "AutoSeller is a separate plugin by XeldarAlz. It goes to a summoning bell, then sells and reprices through your retainers the way you set it up there. Set it up first.");
             if (!cfg.Sell) return;
-            form.Number("Runs in between", cfg.SellEvery, v => cfg.SellEvery = v, 1, 100, sub: true);
+            form.Number("Sell after every ... runs", cfg.SellEvery, v => cfg.SellEvery = v, 1, 100, Every(cfg.SellEvery, "Sells"), sub: true);
             if (!Ipc.AutoSellerInstalled) form.Note("AutoSeller isn't installed or enabled.", Theme.Amber);
         }, open: cfg.Sell);
         form.Section("Waiting and commands", FontAwesomeIcon.Terminal, () =>
@@ -1472,9 +1489,19 @@ public sealed class MainWindow : AppWindow
         }
         Widgets.EndCard();
 
+        Widgets.Search("##historysearch", ref historySearch, "Search runs: duty, job, level, date or what went wrong", Math.Min(width, Theme.Px(380)));
+        ImGui.SameLine();
+        Widgets.ToggleRow("Only runs that didn't complete", ref historyTrouble);
+        var words = historySearch.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        bool filtering = words.Length > 0 || historyTrouble;
+        // Every word has to be somewhere in the run's line.
+        var shown = Enumerable.Reverse(runs).Where(r => (!historyTrouble || !r.Completed) &&
+            words.All(w => $"{DutyName(r.Duty)} {r.Job} {r.Level} {r.Time:MMM d MMMM yyyy HH:mm} {r.Result}".Contains(w, StringComparison.OrdinalIgnoreCase))).ToList();
         Widgets.BeginCard(width);
-        Widgets.CardTitle("Latest");
-        foreach (var r in Enumerable.Reverse(runs).Take(30))
+        Widgets.CardTitle(filtering ? $"{shown.Count} matching run{(shown.Count == 1 ? "" : "s")}" : "Latest",
+                          filtering && shown.Count > 200 ? "The newest 200 are shown." : null);
+        if (filtering && shown.Count == 0) Widgets.Muted("No runs match. Try fewer words, or a duty's short name.");
+        foreach (var r in shown.Take(filtering ? 200 : 30))
             Row($"{r.Time:MMM d, HH:mm}   {DutyName(r.Duty)}", $"{r.Job} {r.Level}, {Time(r.Seconds)}" + (r.Exp > 0 ? $", +{Experience.Short(r.Exp)} EXP{(r.BonusExp > 0 ? $" ({r.BonusExp * 100.0 / r.Exp:0}% bonuses)" : "")}" : "") + (r.Deaths > 0 ? $", {r.Deaths} death{(r.Deaths == 1 ? "" : "s")}" : ""), r.Completed ? Theme.TextMuted : Theme.Amber, r.Result);
         Widgets.EndCard();
         if (session.Trouble.Worst(10) is { Count: > 0 } worst)
@@ -1637,9 +1664,13 @@ public sealed class MainWindow : AppWindow
     {
         if (Environment.TickCount64 > nextUpdateCount) (updateCount, nextUpdateCount) = (RouteUpdates.Count, Environment.TickCount64 + 1000);
         Widgets.PageTitle("Settings");
-        QuickSetups(width, canHide: false);
-        ProfileCard(width);
-        form.Begin(width, null);
+        form.Begin(width);
+        // While searching, only the settings that match show.
+        if (!form.Searching)
+        {
+            QuickSetups(width, canHide: false);
+            ProfileCard(width);
+        }
         form.Section("Combat", FontAwesomeIcon.FistRaised, () =>
         {
             form.Choice("Who attacks", cfg.UseWrath ? 1 : cfg.UseRotationSolver ? 2 : 0, v => (cfg.UseWrath, cfg.UseRotationSolver) = (v == 1, v == 2), ["BossMod", "Wrath Combo", "Rotation Solver"],
