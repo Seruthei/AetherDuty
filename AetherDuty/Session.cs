@@ -172,7 +172,8 @@ public sealed class Session : IDisposable
                     else p.Add(new Problem("A duty in the playlist no longer has a route", new Fix("Remove it", c => c.Playlist.RemoveAll(gone => catalog.Find(gone.Duty) == null))));
                 break;
             case PlayMode.Leveling:
-                if (LevelingJobs && JobPlan.Problem(cfg) is { } jobs) p.Add(jobs);
+                if (TrustPlan.Active(cfg)) { if (TrustPlan.Problem(cfg) is { } trust) p.Add(trust); }
+                else if (LevelingJobs && JobPlan.Problem(cfg) is { } jobs) p.Add(jobs);
                 // Another job is put on at Start, so what this one can run doesn't matter.
                 else if (LevelingJobs && JobPlan.Next(cfg)?.Job != Services.PlayerState.ClassJob.RowId) { }
                 else if (Services.PlayerState.Level >= MaxLevel()) p.Add("This job is at its highest level; switch to one that still needs experience");
@@ -248,7 +249,7 @@ public sealed class Session : IDisposable
     }
 
     /// <summary>Leveling with Then other jobs on.</summary>
-    private bool LevelingJobs => cfg.SwitchJobs && cfg.Mode == PlayMode.Leveling;
+    private bool LevelingJobs => cfg.SwitchJobs && cfg.Mode == PlayMode.Leveling && !cfg.LevelTrust;
 
     internal static unsafe int MaxLevel() => FFXIVClientStructs.FFXIV.Client.Game.UI.PlayerState.Instance()->GetCurrentClassJobMaxLevel();
 
@@ -258,7 +259,7 @@ public sealed class Session : IDisposable
     private string? Reached()
     {
         // A job list has its own levels, so the single one doesn't count then.
-        if (cfg.StopAtLevel && !LevelingJobs && Services.PlayerState.Level >= cfg.StopLevel) return $"Your job is level {Services.PlayerState.Level}, and runs stop at {cfg.StopLevel}";
+        if (cfg.StopAtLevel && !LevelingJobs && !TrustPlan.Active(cfg) && Services.PlayerState.Level >= cfg.StopLevel) return $"Your job is level {Services.PlayerState.Level}, and runs stop at {cfg.StopLevel}";
         if (cfg.StopAtItemLevel && Inventory.EquippedItemLevel() is var il && il >= cfg.StopItemLevel) return $"Your gear averages item level {il}, and runs stop at {cfg.StopItemLevel}";
         if (cfg.StopWithoutRested && Services.PlayerState.BaseRestedExperience == 0) return "You have no rested EXP left, and runs stop without it";
         if (cfg.StopSpells.Count > 0 && cfg.StopSpells.All(BlueMage.Learned)) return "You've learned every Blue Mage spell on your list";
@@ -296,6 +297,7 @@ public sealed class Session : IDisposable
                 var e = cfg.Playlist[entry];
                 return (catalog.Find(e.Duty), e.Entry, "A duty in the playlist has no route");
             case PlayMode.Leveling:
+                if (TrustPlan.Active(cfg)) return (TrustPlan.Duty, EntryMode.Trust, "There's no Trust dungeon left that levels your members");
                 if (Services.PlayerState.Level >= MaxLevel()) return (null, default, $"This job reached level {Services.PlayerState.Level}");
                 catalog.CheckCharacter();
                 int gear = Inventory.EquippedItemLevel();
@@ -318,6 +320,7 @@ public sealed class Session : IDisposable
                 entry = i;
                 return (catalog.Find(cfg.Playlist[i].Duty)!, cfg.Playlist[i].Entry);
             case PlayMode.Leveling:
+                if (TrustPlan.Active(cfg)) return catalog.Duties.Find(d => d.Trust && Here(d)) is { } t ? (t, EntryMode.Trust) : null;
                 return catalog.Duties.Find(d => d.DutySupport && Here(d)) is { } x ? (x, catalog.LevelingWay(x)) : null;
             default:
                 return Here(catalog.Selected) ? (catalog.Selected!, cfg.Entry) : null;
@@ -492,6 +495,42 @@ public sealed class Session : IDisposable
         RouteProgress = 0;
         Elapsed.Restart();
         _ = Services.Framework.Run(() => Work(chore, settings, ct));
+        return null;
+    }
+
+    /// <summary>
+    /// Works out the Trust plan to show it, without running anything. The first time for an expansion it switches to each job
+    /// to ask the game who can come along, then back. Returns why it can't, or null.
+    /// </summary>
+    public string? PlanTrust()
+    {
+        if (Running) return "Stop the runs first";
+        if (!Services.PlayerState.IsLoaded) return "Log in to a character";
+        if (GameUi.InDuty) return "Leave the duty first";
+        if (Party.Size > 1) return "Trust is for one player; leave your party first";
+        if (TrustPlan.Problem(cfg) is { } why) return why;
+        cts = new CancellationTokenSource();
+        var ct = cts.Token;
+        StopAfterRun = Failed = false;
+        Testing = true;
+        Doing = "Working out the Trust plan";
+        Elapsed.Restart();
+        var preset = Ipc.ActivePreset();
+        _ = Services.Framework.Run(async () =>
+        {
+            string end = "Worked out the Trust plan";
+            bool failed = false;
+            try { end = await TrustPlan.Next(cfg, catalog, History.Runs, s => Status = s, ct, preview: true) ?? end; }
+            catch (OperationCanceledException) { end = "Stopped"; }
+            catch (RunStopped ex) { end = ex.Message; failed = true; }
+            catch (Exception ex)
+            {
+                RunLog.Add(ex, "Working out the Trust plan failed");
+                end = "Something went wrong: " + ex.Message;
+                failed = true;
+            }
+            finally { Close(preset, end, failed); }
+        });
         return null;
     }
 
@@ -811,6 +850,8 @@ public sealed class Session : IDisposable
                     Goals.Tick(force: true);
                     // Only with Then other jobs on: the next job on the list once this one is at its level.
                     if (await JobPlan.SwitchIfDue(cfg, s => Status = s, ct) is { } allLeveled) { end = allLeveled; break; }
+                    // Only when leveling Trust members: plans the quickest way from where they are now, and puts on the job it needs.
+                    if (TrustPlan.Active(cfg) && await TrustPlan.Next(cfg, catalog, History.Runs, s => Status = s, ct) is { } allTrusted) { end = allTrusted; break; }
                     if ((Goals.Reached() ?? Reached()) is { } met) { end = met; break; }
                     if (StopAfterRun) { end = $"Stopped after {Count(RunsDone)}"; break; }
                     if (BreakWanted) { await Break(ct); continue; }
@@ -834,7 +875,8 @@ public sealed class Session : IDisposable
                     try { if (!await Once(d, catalog.RouteFor(d)!, next.Mode, false, ct)) continue; }
                     catch (NoTrustParty ex)
                     {
-                        if (cfg.Mode != PlayMode.Leveling) throw new RunStopped(ex.Message);
+                        // The Trust plan only picks parties the game allows, so trying a lower dungeon wouldn't help there.
+                        if (cfg.Mode != PlayMode.Leveling || TrustPlan.Active(cfg)) throw new RunStopped(ex.Message);
                         RunLog.Add(ex.Message + ". Trying a lower dungeon", LogKind.Warning);
                         partyless.Add(d.Id);
                         steppedDown = true;

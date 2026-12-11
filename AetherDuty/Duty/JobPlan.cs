@@ -60,21 +60,35 @@ internal static class JobPlan
     /// </summary>
     public static async Task<string?> SwitchIfDue(Configuration cfg, System.Action<string> status, CancellationToken ct)
     {
-        if (!cfg.SwitchJobs || cfg.Mode != PlayMode.Leveling) return null;
+        if (!cfg.SwitchJobs || cfg.Mode != PlayMode.Leveling || cfg.LevelTrust) return null;
         if (Next(cfg) is not { } next) return "Every job on your list has reached its level";
         if (Services.PlayerState.ClassJob.RowId == next.Job) return null;
-        if (Level(next.Job) == 0) throw new RunStopped($"{Name(next.Job)} isn't unlocked on this character");
-        if (GearsetFor(next.Job) is not { } set) throw new RunStopped($"There's no gear set for {Name(next.Job)}, so AetherDuty can't switch to it");
-        await Wait.Must(() => GameUi.Ready && !GameUi.InCombat && !GameUi.InDuty, 60_000, "Your character is busy", ct);
-        status($"Switching to {Name(next.Job)}");
         uint was = Services.PlayerState.ClassJob.RowId;
-        Equip(set);
-        if (!await Wait.For(() => Services.PlayerState.ClassJob.RowId == next.Job, 5000, ct))
-            throw new RunStopped($"Couldn't switch to {Name(next.Job)}");
+        await SwitchTo(next.Job, status, ct);
         RunLog.Add($"{Name(was)} is done for now. Switched to {Name(next.Job)} (level {Level(next.Job)}), to level it to {next.Level}");
-        await Wait.Ms(1000, ct);
         return null;
     }
+
+    /// <summary>Puts on a job's gear set, unless you're already on that job.</summary>
+    public static async Task SwitchTo(uint job, System.Action<string> status, CancellationToken ct)
+    {
+        if (Services.PlayerState.ClassJob.RowId == job) return;
+        if (Level(job) == 0) throw new RunStopped($"{Name(job)} isn't unlocked on this character");
+        if (GearsetFor(job) is not { } set) throw new RunStopped($"There's no gear set for {Name(job)}, so AetherDuty can't switch to it");
+        await Wait.Must(() => GameUi.Ready && !GameUi.InCombat && !GameUi.InDuty, 60_000, "Your character is busy", ct);
+        status($"Switching to {Name(job)}");
+        Equip(set);
+        if (!await Wait.For(() => Services.PlayerState.ClassJob.RowId == job, 5000, ct))
+            throw new RunStopped($"Couldn't switch to {Name(job)}");
+        await Wait.Ms(1000, ct);
+    }
+
+    /// <summary>Tanks (ClassJob role 1), or damage dealers (2 and 3).</summary>
+    public static bool IsRole(ClassJob c, bool tank) => tank ? c.Role == 1 : c.Role is 2 or 3;
+
+    /// <summary>Your highest-level job of a role that has a gear set, or 0.</summary>
+    public static uint Highest(bool tank) => Choices().Where(c => IsRole(c, tank) && Level(c.RowId) > 0 && GearsetFor(c.RowId) != null)
+        .OrderByDescending(c => Level(c.RowId)).Select(c => c.RowId).FirstOrDefault();
 
     private static unsafe void Equip(int set) => RaptureGearsetModule.Instance()->EquipGearset(set);
 }

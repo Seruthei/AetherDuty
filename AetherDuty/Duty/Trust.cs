@@ -20,7 +20,7 @@ internal static class Trust
 {
     private const int Companions = 3;
 
-    private sealed record Member(byte Index, string Name, int Level);
+    internal sealed record Member(byte Index, string Name, int Level, long Exp, long MaxExp);
 
     private static List<(uint Id, string Name)>? everyone;
 
@@ -46,9 +46,12 @@ internal static class Trust
         var members = Members();
         foreach (var m in members) RunLog.Add($"Trust: {m.Name}, level {m.Level}", LogKind.Detail);
         var mine = Everyone.Where(e => cfg.TrustMembers.Contains(e.Id)).Select(e => e.Name).ToHashSet();
+        // Leveling Trust members: the party the plan picked comes first.
+        bool planned = TrustPlan.Active(cfg) && TrustPlan.Party.Length > 0;
+        if (planned) mine = TrustPlan.Party.ToHashSet();
         // Your own picks come first when you made any; after that, whoever needs the experience most.
         var order = members.Where(m => m.Level == 0 || m.Level >= d.Level)
-            .OrderByDescending(m => !cfg.TrustLowest && mine.Contains(m.Name)).ThenBy(m => m.Level).ToList();
+            .OrderByDescending(m => (planned || !cfg.TrustLowest) && mine.Contains(m.Name)).ThenBy(m => m.Level).ThenBy(m => m.Exp).ToList();
         var party = Choose(order);
         if (party == null)
         {
@@ -56,7 +59,9 @@ internal static class Trust
             throw new NoTrustParty($"No Trust party fits {d.Name}. Its members have to be level {d.Level} and match your role");
         }
         RunLog.Add("Trust party: " + string.Join(", ", party.Select(m => m.Name)));
-        if (!cfg.TrustLowest && mine.Count > 0 && party.Exists(m => !mine.Contains(m.Name)))
+        if (planned && party.Exists(m => !mine.Contains(m.Name)))
+            RunLog.Add("The game didn't take the planned party, so others filled in. The plan is worked out again after this run", LogKind.Warning);
+        else if (!planned && !cfg.TrustLowest && mine.Count > 0 && party.Exists(m => !mine.Contains(m.Name)))
             RunLog.Add("Not everyone you picked could come, so others filled in", LogKind.Warning);
         Refresh();
         await Wait.Ms(500, ct);
@@ -102,9 +107,50 @@ internal static class Trust
         var data = &AgentDawn.Instance()->Data->MemberData;
         var all = data->GetMembers(data->CurrentMembersIndex);
         int n = data->GetMemberCount(data->CurrentMembersIndex);
-        for (byte i = 0; all != null && i < n; i++) res.Add(new Member(i, all[i].Name.ToString(), all[i].Level));
+        for (byte i = 0; all != null && i < n; i++) res.Add(new Member(i, all[i].Name.ToString(), all[i].Level, all[i].Exp, all[i].MaxExp));
         return res;
     }
+
+    /// <summary>
+    /// Opens the Trust window on a dungeon and reads its expansion's members. With <paramref name="parties"/>, also finds every
+    /// party of three the game allows with your current job: each set of three is tried in every order, since someone who
+    /// can take more than one role may only fit in some. Closes the window again.
+    /// </summary>
+    public static async Task<(List<Member> Members, List<int[]> Parties)> Look(DutyInfo d, bool parties, CancellationToken ct)
+    {
+        Open(d.Id);
+        try
+        {
+            await Wait.Must(() => GameUi.IsReady("Dawn") && Loaded(), 10_000, "The Trust window didn't open. Check that you've unlocked Trust", ct);
+            bool shown = await Wait.For(() => Shows(d), 2500, ct);
+            foreach (var n in Numbers(d))
+            {
+                if (shown) break;
+                Select(n);
+                shown = await Wait.For(() => Shows(d), 1500, ct);
+            }
+            if (!shown) throw new RunStopped($"Couldn't select {d.Name} in the Trust window");
+            await Wait.Ms(500, ct);
+            var members = Members();
+            var found = new List<int[]>();
+            if (parties)
+            {
+                int[][] orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+                for (int a = 0; a < members.Count; a++)
+                    for (int b = a + 1; b < members.Count; b++)
+                        for (int c = b + 1; c < members.Count; c++)
+                        {
+                            int[] set = [a, b, c];
+                            if (orders.Any(o => Try([members[set[o[0]]], members[set[o[1]]], members[set[o[2]]]]))) found.Add(set);
+                        }
+                ClearParty();
+            }
+            return (members, found);
+        }
+        finally { Close(); }
+    }
+
+    private static unsafe void ClearParty() => AgentDawn.Instance()->Data->PartyData.ClearParty();
 
     private static unsafe bool Try(List<Member> members)
     {

@@ -252,7 +252,7 @@ internal sealed class Insights(Configuration cfg, Catalog catalog, LootTables lo
     private void CompareExp()
     {
         exp = [];
-        if (cfg.Mode != PlayMode.Leveling) return;
+        if (cfg.Mode != PlayMode.Leveling || cfg.LevelTrust) return;
         me = Experience.Now();
         // Nothing at the highest level.
         if ((levelTakes = Experience.ToNext(me.Level)) <= 0 || me.Level >= Session.MaxLevel()) return;

@@ -56,6 +56,10 @@ before, you can remove it so nothing shows up twice.
 - **Running:** one duty, a playlist, or leveling that picks the dungeon with the most EXP for your job and gear.
 - **Leveling several jobs:** list jobs and the level for each, like Ninja to 80 and then Warrior. Between runs it puts on the next
   job's gear set and carries on. Off until you turn it on.
+- **Leveling Trust members:** gets every Trust member to their highest level in the fewest runs, from wherever each one is now.
+  Before every run it reads their levels, works out the quickest order of runs, and switches between your tank and damage job
+  to bring the right three along. It shows the whole plan, how it compares with other ways, and whether it's proven the
+  quickest. Off until you turn it on.
 - **EXP:** compares what the dungeons your job can do give, and about how many runs the next level takes. It counts the
   bonuses you have active, like the Armoury Bonus, rested EXP, earrings, food and Free Company buffs. History and the summary show
   what you really got, and how much of it came from bonuses.

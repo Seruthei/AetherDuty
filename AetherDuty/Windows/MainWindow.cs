@@ -627,11 +627,20 @@ public sealed class MainWindow : AppWindow
 
     private void DrawLeveling(float width)
     {
-        var d = session.Running ? session.Current : catalog.ForLeveling();
+        var d = session.Running ? session.Current : cfg.LevelTrust ? null : catalog.ForLeveling();
         if (d != null) Banner(d, width);
         Numbers(width, $"{session.RunsDone}");
         Widgets.BeginCard(width);
         Widgets.CardTitle("Leveling", icon: FontAwesomeIcon.LevelUpAlt);
+        using (ImRaii.Disabled(session.Running))
+        {
+            int what = cfg.LevelTrust ? 1 : 0;
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted("Level");
+            ImGui.SameLine();
+            if (Widgets.Segmented("##what", ref what, ["My job", "My Trust members"], Theme.Px(300))) Set(() => cfg.LevelTrust = what == 1);
+        }
+        if (cfg.LevelTrust) { TrustLeveling(); Widgets.EndCard(); TrustPlanCard(width); GoalCard(width); return; }
         Widgets.Muted("Runs the dungeon that gives your current job the most EXP, and moves on to the next one as you level up. It looks again before every run.");
         using (ImRaii.Disabled(session.Running))
         {
@@ -674,6 +683,101 @@ public sealed class MainWindow : AppWindow
             Toasts.Show($"Switched to One duty: {other.Name}");
         }
         GoalCard(width);
+    }
+
+    /// <summary>Leveling Trust members: the two jobs, and where the plan stands.</summary>
+    private void TrustLeveling()
+    {
+        Widgets.Muted("Gets every Trust member to their highest level in the fewest runs, starting from where each one is now: " +
+                      "Shadowbringers first, then Endwalker, then Dawntrail. Before every run AetherDuty reads their levels, works out the quickest " +
+                      "order of runs, and puts on the job, picks the three members and runs the dungeon that order starts with. " +
+                      "Your tank and damage job each bring along different members, so it switches between them, as few times as it can.");
+        using (ImRaii.Disabled(session.Running))
+        {
+            TrustJob("Tank job", true, cfg.TrustTank, v => cfg.TrustTank = v);
+            TrustJob("Damage job", false, cfg.TrustDamage, v => cfg.TrustDamage = v);
+            bool equip = cfg.EquipBest;
+            if (Widgets.ToggleRow("Put on my best gear before each run", ref equip)) Set(() => cfg.EquipBest = equip);
+            Coffers();
+        }
+        Widgets.Faint(Duty.TrustPlan.Summary.Length > 0 ? Duty.TrustPlan.Summary : "Each job needs a gear set and level 71 or higher.");
+        if (Widgets.Button("Work out the plan", ButtonKind.Secondary, enabled: !session.Running) && session.PlanTrust() is { } why) Toasts.Show(why, Theme.Amber);
+        Widgets.Tip("Shows the plan below without running anything. The first time, AetherDuty switches to each of the two jobs to ask the game " +
+                    "who can come along with it, then back to the job you're on.");
+    }
+
+    /// <summary>Everything that went into the Trust plan, so you can see why it's this order and what the other ways would take.</summary>
+    private void TrustPlanCard(float width)
+    {
+        if (Duty.TrustPlan.Report is not { } r) return;
+        Widgets.BeginCard(width);
+        Widgets.CardTitle($"Trust plan: {r.Expansion}", $"Worked out at {r.When:t} from your members' levels then. It's worked out again before every run.", FontAwesomeIcon.Route);
+        var chosen = r.Ways.First(w => w.Chosen);
+        Widgets.Colored($"{chosen.Runs} runs, about {Estimate.Time(chosen.Seconds)}, {chosen.Switches} job switch{(chosen.Switches == 1 ? "" : "es")} to get everyone to level {r.Cap}", Theme.Text, wrap: true);
+        if (r.Proven) Widgets.Colored("Proven the quickest: AetherDuty looked at every order of runs that could have been quicker, and none is.", Theme.Good, wrap: true);
+        else Widgets.Colored($"The best order found in the time it had. No order can be more than {Estimate.Time(r.Short)} quicker, and it's worked out again before every run.", Theme.Amber, wrap: true);
+        Widgets.Tip("AetherDuty knows the least time any order could take, from how many runs each member needs and who can share a run. " +
+                    "A plan that meets it, or a search that left nothing out, is proven. Otherwise the gap to that least time is shown.");
+        Widgets.Muted("How it's worked out: a run gives each of the three members the dungeon's experience, and a member has to be at a dungeon's level to come. " +
+                      "AetherDuty tries every job, party and dungeon for every run ahead and keeps the order with the least time in total. " +
+                      $"A run counts as the dungeon's time plus {Estimate.Time(r.Between)} between runs (queueing, travel and your own wait), so fewer runs win unless a dungeon is much slower.");
+
+        Widgets.SectionLabel("Compared with other ways");
+        Table("ways", ["Way", "Runs", "Time", "Job switches"], r.Ways.Select(w => new[]
+        {
+            w.Name, $"{w.Runs}" + (w.Chosen ? "" : Diff(w.Runs - chosen.Runs)), Estimate.Time(w.Seconds) + (w.Chosen ? "" : DiffTime(w.Seconds - chosen.Seconds)), $"{w.Switches}",
+        }).ToList(), r.Ways.Select(w => w.How).ToList(), r.Ways.FindIndex(w => w.Chosen));
+
+        Widgets.SectionLabel("Your members");
+        Table("members", ["Member", "Now", "Runs in the plan", "After the plan"], r.Members.Select(m => new[]
+        {
+            m.Name, m.Level >= r.Cap ? $"{m.Level} (highest)" : $"{m.Level}, {m.Into:P0} into it", m.Level >= r.Cap ? "-" : $"{m.Runs}", $"{m.Reaches}",
+        }).ToList());
+
+        Widgets.SectionLabel("Your Trust dungeons");
+        Table("dungeons", ["Dungeon", "Level", "EXP for each member", "A run takes", "EXP a minute", "Runs in the plan"], r.Dungeons.Select(d => new[]
+        {
+            d.Name, $"{d.Level}", Experience.Short(d.Exp), Estimate.Time(d.Seconds) + (d.Measured ? "" : " (assumed)"), Experience.Short((long)(d.Exp * 60 / (d.Seconds + r.Between))), $"{d.Runs}",
+        }).ToList(), r.Dungeons.Select(d => d.Measured ? "From your own runs of it" : "You haven't run it yet, so it's counted as long as the ones you have, or 20 minutes when you've run none").ToList());
+
+        Widgets.SectionLabel("The runs, in order");
+        Table("steps", ["Run", "Dungeon", "Job", "Party", "Their levels after"], r.Steps.Select(s => new[] { $"{s.Run}", s.Dungeon, s.Job, s.Party, s.Levels }).ToList(),
+              highlight: 0);
+        Widgets.EndCard();
+    }
+
+    private static string Diff(int more) => more == 0 ? " (same)" : more > 0 ? $" (+{more})" : $" ({more})";
+    private static string DiffTime(double more) => Math.Abs(more) < 60 ? " (same)" : more > 0 ? $" (+{Estimate.Time(more)})" : $" (-{Estimate.Time(-more)})";
+
+    /// <summary>A plain table; <paramref name="tips"/> are shown on hovering a row, <paramref name="highlight"/> is drawn in the accent color.</summary>
+    private static void Table(string id, string[] heads, List<string[]> rows, List<string>? tips = null, int highlight = -1)
+    {
+        if (!ImGui.BeginTable($"##{id}", heads.Length, ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp | ImGuiTableFlags.BordersInnerH)) return;
+        foreach (var h in heads) ImGui.TableSetupColumn(h);
+        ImGui.TableNextRow();
+        foreach (var h in heads) { ImGui.TableNextColumn(); Widgets.Faint(h); }
+        for (int i = 0; i < rows.Count; i++)
+        {
+            ImGui.TableNextRow();
+            for (int c = 0; c < heads.Length; c++)
+            {
+                ImGui.TableNextColumn();
+                Widgets.Colored(rows[i][c], i == highlight ? Theme.Accent : c == 0 ? Theme.Text : Theme.TextMuted, wrap: true);
+                if (tips != null && i < tips.Count) Widgets.Tip(tips[i]);
+            }
+        }
+        ImGui.EndTable();
+    }
+
+    private void TrustJob(string label, bool tank, uint now, Action<uint> set)
+    {
+        var choices = Duty.JobPlan.Choices().Where(c => Duty.JobPlan.IsRole(c, tank)).ToList();
+        List<string> names = ["Highest level with a gear set", .. choices.Select(c => $"{Duty.JobPlan.Name(c.RowId)} ({Duty.JobPlan.Level(c.RowId)})")];
+        int sel = now == 0 ? 0 : choices.FindIndex(c => c.RowId == now) + 1;
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted(label);
+        ImGui.SameLine(Theme.Px(110));
+        if (Widgets.Select($"##{label}", ref sel, names, Theme.Px(260))) { uint job = sel == 0 ? 0 : choices[sel - 1].RowId; Set(() => set(job)); }
     }
 
     /// <summary>When something done every few runs happens, counted from Start, in words.</summary>
@@ -905,7 +1009,7 @@ public sealed class MainWindow : AppWindow
     private void DrawLoot(float width)
     {
         if (insights.Finder(width, Farm)) return;
-        var d = cfg.Mode == PlayMode.Leveling ? session.Current ?? catalog.ForLeveling() : catalog.Selected;
+        var d = cfg.Mode == PlayMode.Leveling ? session.Current ?? (cfg.LevelTrust ? null : catalog.ForLeveling()) : catalog.Selected;
         if (cfg.Mode == PlayMode.Playlist)
         {
             var listed = cfg.Playlist.Select(e => catalog.Find(e.Duty)).OfType<DutyInfo>().DistinctBy(x => x.Id).ToList();

@@ -126,6 +126,11 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>Take the Trust members with the lowest level. Off = the picked ones first.</summary>
     public bool TrustLowest { get; set; } = true;
     public HashSet<uint> TrustMembers { get; set; } = new();
+    /// <summary>Leveling levels your Trust members instead of your job, switching between a tank and a damage job. Off by default.</summary>
+    public bool LevelTrust { get; set; }
+    /// <summary>The jobs for leveling Trust members; 0 = your highest-level one of that role with a gear set.</summary>
+    public uint TrustTank { get; set; }
+    public uint TrustDamage { get; set; }
     /// <summary>Pick the squadron members with the lowest level instead of leaving your own choice.</summary>
     public bool SquadronLowest { get; set; }
     /// <summary>Give up when the Duty Finder takes longer than this.</summary>
