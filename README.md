@@ -5,6 +5,8 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
 
 **[Join the Discord](https://discord.gg/UsTnrZvrsK)** for help, update news, bug reports and ideas.
 
+![AetherDuty running Holminster Switch with a Trust party, six of ten runs done](images/run.png)
+
 > **Early version.** Much of this hasn't been tested in the game yet, so stay nearby while it runs. Desynthesis, turn-ins,
 > selling cards and discarding get rid of items for good. They're switched off until you turn them on.
 
@@ -22,6 +24,10 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
 - **You can see what happened.** A summary of every session, your EXP and what came from bonuses, a desynthesis history, and
   the log of every run for 7 days, ready to copy into a bug report.
 - **Fixes come fast.** Reports in the Discord usually get fixed the same day.
+
+Every duty's loot table, with drop chances where they're known. Keep an item, or stop the runs once you have enough:
+
+![The loot table for Holminster Switch, with two items kept and the runs set to stop after two of one](images/loot.png)
 
 ## What you need
 
