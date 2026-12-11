@@ -167,6 +167,13 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         if (step.Name == "Boss" && !beaten.Contains(Index)) await Gather(ct);
         if (step.HasPosition && !await MoveTo(step, ct)) return;     // died or finished on the way
         if (!beaten.Contains(Index) && !await Do(step, ct)) return;
+        // A step that repeats until you're somewhere, like a terminal that takes you up: the game can still show where you were
+        // for a moment, so look once you've arrived, or it would seem undone and send you walking back.
+        if (step.While.Count + step.Until.Count > 0 && !Finished)
+        {
+            await Wait.Ms(500, ct);
+            await Wait.For(() => GameUi.Ready && !GameUi.Loading || GameUi.Dead || Finished, 15_000, ct);
+        }
         if (PathRules.Again(step) && !Finished)
         {
             if (repeatingSince < 0) repeatingSince = Pause.Now;
