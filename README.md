@@ -53,6 +53,10 @@ takes the longer dungeon when it saves a whole run.
 
 ### When something goes wrong
 
+You'll know at a glance: the progress bar shatters and the header turns red until you look.
+
+![The top of the AetherDuty window as a run fails: the progress bar breaks apart, the header turns red, and a heartbeat line runs along its bottom](images/failure.gif)
+
 The log of every run is kept for 7 days, with the runs that had trouble marked. One click copies it for a bug report, with your
 character's name and Windows user name left out:
 
