@@ -85,10 +85,10 @@ internal static class TrustPlan
 
             // Who can come along with each job: learned once, by switching to it and asking the game.
             var allowed = new List<int[]>[2];
-            for (int role = 0; role < 2; role++)
+            // The job you're on first, so a switch is only made when it's needed.
+            int[] order = jobs[1] == Services.PlayerState.ClassJob.RowId ? [1, 0] : [0, 1];
+            foreach (int r in order)
             {
-                // The job you're on first, so a switch is only made when it's needed.
-                int r = jobs[1 - role] == Services.PlayerState.ClassJob.RowId ? 1 - role : role;
                 if (!parties.TryGetValue((ex, jobs[r], members.Count), out var known))
                 {
                     await JobPlan.SwitchTo(jobs[r], status, ct);

@@ -78,6 +78,8 @@ internal static class TrustPlanner
     {
         var nothing = new PlanResult([], true, 0, 0, 0);
         int n = members.Count;
+        // A job whose parties aren't known can't be planned with: as if nobody could come along with it.
+        parties = parties.Select(r => r ?? []).ToArray();
         // Only members who can ever come along count towards being done.
         var reachable = new HashSet<int>(parties.SelectMany(r => r).SelectMany(p => p));
         if (n == 0 || reachable.Count == 0) return nothing;
