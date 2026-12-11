@@ -25,9 +25,38 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
   the log of every run for 7 days, ready to copy into a bug report.
 - **Fixes come fast.** Reports in the Discord usually get fixed the same day.
 
+## A look inside
+
+The pictures use made-up runs and levels. The icons, dungeons and loot are the game's own.
+
+### Pick it and press Start
+
 Every duty's loot table, with drop chances where they're known. Keep an item, or stop the runs once you have enough:
 
 ![The loot table for Holminster Switch, with two items kept and the runs set to stop after two of one](images/loot.png)
+
+When the runs are done, the window's header ripples so you can see it from across the room:
+
+![The top of the AetherDuty window as a run finishes: the bar fills, then light ripples out from the crest](images/finish.gif)
+
+### Every number, shown
+
+Trust leveling works out the quickest order of runs to get every member to the highest level, and says when it has proven nothing is quicker.
+It compares itself with the usual ways of doing it, and every run says why it picked that dungeon:
+
+![The Trust plan for Endwalker: 12 runs in about 5h 41m, against 15 runs for switching job every run, with each run's party and their levels after](images/trust-plan.png)
+
+Why the dungeon with the most EXP isn't always the pick: members stop at the level cap, and EXP past it is thrown away. AetherDuty only
+takes the longer dungeon when it saves a whole run.
+
+![Two bar charts: for a member 25M EXP from 90, Tower of Zot and Tower of Babil both take 4 runs, so the shorter Zot wins; at 30M, Babil saves a run and wins](images/why-fewer-runs.png)
+
+### When something goes wrong
+
+The log of every run is kept for 7 days, with the runs that had trouble marked. One click copies it for a bug report, with your
+character's name and Windows user name left out:
+
+![The Log page's last 7 days: runs by day, each with a Copy log button, and the ones with deaths or a crash marked as issues](images/logs.png)
 
 ## What you need
 
