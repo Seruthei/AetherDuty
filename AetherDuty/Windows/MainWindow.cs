@@ -691,18 +691,21 @@ public sealed class MainWindow : AppWindow
         Widgets.Muted("Gets every Trust member to their highest level in the fewest runs, starting from where each one is now: " +
                       "Shadowbringers first, then Endwalker, then Dawntrail. Before every run AetherDuty reads their levels, works out the quickest " +
                       "order of runs, and puts on the job, picks the three members and runs the dungeon that order starts with. " +
-                      "Your tank and damage job each bring along different members, so it switches between them, as few times as it can.");
+                      "Each of your jobs brings along different members, so it switches between them, as few times as it can.");
         using (ImRaii.Disabled(session.Running))
         {
-            TrustJob("Tank job", true, cfg.TrustTank, v => cfg.TrustTank = v);
-            TrustJob("Damage job", false, cfg.TrustDamage, v => cfg.TrustDamage = v);
+            TrustJob("Tank job", Duty.JobPlan.Role.Tank, cfg.TrustTank, v => cfg.TrustTank = v);
+            TrustJob("Damage job", Duty.JobPlan.Role.Damage, cfg.TrustDamage, v => cfg.TrustDamage = v);
+            TrustJob("Healer job", Duty.JobPlan.Role.Healer, cfg.TrustHealer, v => cfg.TrustHealer = v);
+            Widgets.Tip("A healer is optional: it's a third way to bring members along, which can save runs. With Highest level, it's only " +
+                        "used when you have a healer at level 71 or higher with a gear set.");
             bool equip = cfg.EquipBest;
             if (Widgets.ToggleRow("Put on my best gear before each run", ref equip)) Set(() => cfg.EquipBest = equip);
             Coffers();
         }
         Widgets.Faint(Duty.TrustPlan.Summary.Length > 0 ? Duty.TrustPlan.Summary : "Each job needs a gear set and level 71 or higher.");
         if (Widgets.Button("Work out the plan", ButtonKind.Secondary, enabled: !session.Running) && session.PlanTrust() is { } why) Toasts.Show(why, Theme.Amber);
-        Widgets.Tip("Shows the plan below without running anything. The first time, AetherDuty switches to each of the two jobs to ask the game " +
+        Widgets.Tip("Shows the plan below without running anything. The first time, AetherDuty switches to each of your jobs to ask the game " +
                     "who can come along with it, then back to the job you're on.");
     }
 
@@ -769,15 +772,20 @@ public sealed class MainWindow : AppWindow
         ImGui.EndTable();
     }
 
-    private void TrustJob(string label, bool tank, uint now, Action<uint> set)
+    /// <summary>A job for Trust leveling: Highest level picks the highest, then the best item level. A healer can also be left out.</summary>
+    private void TrustJob(string label, Duty.JobPlan.Role role, uint now, Action<uint> set)
     {
-        var choices = Duty.JobPlan.Choices().Where(c => Duty.JobPlan.IsRole(c, tank)).ToList();
-        List<string> names = ["Highest level with a gear set", .. choices.Select(c => $"{Duty.JobPlan.Name(c.RowId)} ({Duty.JobPlan.Level(c.RowId)})")];
-        int sel = now == 0 ? 0 : choices.FindIndex(c => c.RowId == now) + 1;
+        var choices = Duty.JobPlan.Choices().Where(c => Duty.JobPlan.Is(c, role)).Select(c => c.RowId).ToList();
+        bool optional = role == Duty.JobPlan.Role.Healer;
+        // The first entries are Highest level, then (for a healer) Don't use one, then the jobs.
+        List<uint> values = [0, .. optional ? new[] { Configuration.NoHealer } : [], .. choices];
+        List<string> names = ["Highest level with a gear set", .. optional ? new[] { "Don't use a healer" } : [],
+                              .. choices.Select(c => $"{Duty.JobPlan.Name(c)} ({Duty.JobPlan.Level(c)})")];
+        int sel = Math.Max(0, values.IndexOf(now));
         ImGui.AlignTextToFramePadding();
         ImGui.TextUnformatted(label);
         ImGui.SameLine(Theme.Px(110));
-        if (Widgets.Select($"##{label}", ref sel, names, Theme.Px(260))) { uint job = sel == 0 ? 0 : choices[sel - 1].RowId; Set(() => set(job)); }
+        if (Widgets.Select($"##{label}", ref sel, names, Theme.Px(260))) { uint job = values[sel]; Set(() => set(job)); }
     }
 
     /// <summary>When something done every few runs happens, counted from Start, in words.</summary>

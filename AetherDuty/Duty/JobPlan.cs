@@ -83,12 +83,32 @@ internal static class JobPlan
         await Wait.Ms(1000, ct);
     }
 
-    /// <summary>Tanks (ClassJob role 1), or damage dealers (2 and 3).</summary>
-    public static bool IsRole(ClassJob c, bool tank) => tank ? c.Role == 1 : c.Role is 2 or 3;
+    public enum Role { Tank, Damage, Healer }
 
-    /// <summary>Your highest-level job of a role that has a gear set, or 0.</summary>
-    public static uint Highest(bool tank) => Choices().Where(c => IsRole(c, tank) && Level(c.RowId) > 0 && GearsetFor(c.RowId) != null)
-        .OrderByDescending(c => Level(c.RowId)).Select(c => c.RowId).FirstOrDefault();
+    /// <summary>Tanks are ClassJob role 1, damage dealers 2 and 3, healers 4.</summary>
+    public static bool Is(ClassJob c, Role role) => role switch
+    {
+        Role.Tank => c.Role == 1,
+        Role.Healer => c.Role == 4,
+        _ => c.Role is 2 or 3,
+    };
+
+    /// <summary>
+    /// Your highest-level job of a role that has a gear set and is at least <paramref name="least"/>, or 0. Between jobs of the
+    /// same level, the one whose gear set has the higher item level; then the one you're on.
+    /// </summary>
+    public static uint Highest(Role role, int least = 1) => Choices().Where(c => Is(c, role) && Level(c.RowId) >= least && GearsetFor(c.RowId) != null)
+        .OrderByDescending(c => Level(c.RowId)).ThenByDescending(c => GearItemLevel(c.RowId))
+        .ThenByDescending(c => c.RowId == Services.PlayerState.ClassJob.RowId).Select(c => c.RowId).FirstOrDefault();
+
+    /// <summary>The item level the game shows for a job's gear set, or 0.</summary>
+    public static unsafe int GearItemLevel(uint job)
+    {
+        var m = RaptureGearsetModule.Instance();
+        if (m == null || GearsetFor(job) is not { } i) return 0;
+        var g = m->GetGearset(i);
+        return g == null ? 0 : g->ItemLevel;
+    }
 
     private static unsafe void Equip(int set) => RaptureGearsetModule.Instance()->EquipGearset(set);
 }

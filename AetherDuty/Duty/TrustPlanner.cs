@@ -10,7 +10,7 @@ internal sealed record PlanMember(string Name, int Level, long Exp);
 /// <summary>A Trust dungeon, the experience it gives each member below the expansion's highest level, and how long a run takes.</summary>
 internal sealed record PlanDungeon(uint Id, string Name, int Level, long Exp, double Seconds = 1200);
 
-/// <summary>One run: which of your jobs (0 tank, 1 damage), who comes along, and where.</summary>
+/// <summary>One run: which of your jobs (0 tank, 1 damage, 2 healer), who comes along, and where.</summary>
 internal sealed record PlanStep(int Role, int[] Party, PlanDungeon Dungeon);
 
 /// <summary>
@@ -27,7 +27,7 @@ internal sealed record PlanResult(List<PlanStep> Steps, bool Proven, double Seco
 /// <item>A member has to be at the dungeon's level to come, so a party can run the highest dungeon its lowest member allows.
 /// That one is always the best for the party: the most experience for the same three. Where the highest is slow, the next
 /// lower one is weighed too.</item>
-/// <item>Who can come depends on your role, so the parties the game allows are given for each of your two jobs.</item>
+/// <item>Who can come depends on your role, so the parties the game allows are given for each of your jobs.</item>
 /// <item>A run costs the dungeon's time plus the time between runs, so fewer runs win unless a dungeon is far slower.</item>
 /// </list>
 /// It searches the runs ahead a step at a time, ranking each way of getting there by its time so far plus the least time that
@@ -65,10 +65,10 @@ internal static class TrustPlanner
     /// <param name="members">Everyone in the expansion's Trust.</param>
     /// <param name="cap">The expansion's highest level: members stop gaining experience there.</param>
     /// <param name="dungeons">The Trust dungeons that can be run.</param>
-    /// <param name="jobLevels">The level of your tank job and your damage job: a dungeon above it can't be run on that job.</param>
-    /// <param name="parties">For each of the two jobs, the parties of three the game allows, as member indexes.</param>
+    /// <param name="jobLevels">The level of each of your jobs: a dungeon above it can't be run on that job.</param>
+    /// <param name="parties">For each of your jobs, the parties of three the game allows, as member indexes; empty for a job not used.</param>
     /// <param name="toNext">Experience from a level to the next.</param>
-    /// <param name="lastRole">The job you're on now (0 or 1), so staying on it is preferred; -1 for neither.</param>
+    /// <param name="lastRole">The job you're on now, as an index into the jobs, so staying on it is preferred; -1 for none of them.</param>
     /// <param name="between">Seconds every run costs on top of the dungeon: queueing, travel, waiting.</param>
     /// <param name="beam">The most ways kept at each step in the widest search.</param>
     /// <param name="budgetMs">About how long the searches may take in all. Run it off the game's thread.</param>
@@ -97,7 +97,8 @@ internal static class TrustPlanner
         // Most experience first; one that gives no more and takes no less time than another is never worth running.
         var all = dungeons.Where(d => d.Exp > 0).OrderByDescending(d => d.Exp).ThenBy(d => d.Seconds).Select(d => (Dungeon: d, Needs: At(d.Level))).ToList();
         if (all.Count == 0) return nothing;
-        var open = new[] { all.Where(d => d.Dungeon.Level <= jobLevels[0]).ToArray(), all.Where(d => d.Dungeon.Level <= jobLevels[1]).ToArray() };
+        int roles = parties.Length;
+        var open = Enumerable.Range(0, roles).Select(r => all.Where(d => d.Dungeon.Level <= jobLevels[r]).ToArray()).ToArray();
         var either = all.Where(d => d.Dungeon.Level <= jobLevels.Max()).ToArray();
         if (either.Length == 0) return nothing;
         double cheapest = either.Min(d => d.Dungeon.Seconds) + between;
@@ -222,7 +223,7 @@ internal static class TrustPlanner
             {
                 var next = new Dictionary<(ulong, ulong, int), Node>();
                 foreach (var x in nodes)
-                    for (int role = 0; role < 2; role++)
+                    for (int role = 0; role < roles; role++)
                     {
                         double turn = x.Role >= 0 && x.Role != role ? SwitchSeconds : 0;
                         foreach (var party in parties[role])
@@ -342,11 +343,21 @@ internal static class TrustPlanner
         var exp = members.Select(m => m.Exp).ToArray();
         var steps = new List<PlanStep>();
         int role = lastRole < 0 ? 0 : lastRole;
+        int count = parties.Length;
+        bool Useful(int r) => parties[r].Any(p => p.Any(i => level[i] < cap));
+        // The next job in turn that still brings someone who isn't done.
+        int After(int r)
+        {
+            for (int k = 1; k <= count; k++)
+                if (Useful((r + k) % count)) return (r + k) % count;
+            return -1;
+        }
         // How far a member still has to go: the lowest, and least far into their level, first.
         double Behind(int i) => level[i] >= cap ? double.MaxValue : level[i] + (double)exp[i] / Math.Max(1, toNext(level[i]));
         while (steps.Count < 300 && !reachable.All(i => level[i] >= cap))
         {
-            int[] roles = alternate ? [steps.Count == 0 ? role : 1 - role] : [0, 1];
+            int[] roles = alternate ? [steps.Count == 0 && Useful(role) ? role : After(role)] : Enumerable.Range(0, count).ToArray();
+            if (roles[0] < 0) break;
             var pick = roles.SelectMany(r => parties[r].Where(p => p.Any(i => level[i] < cap)).Select(p => (Role: r, Party: p)))
                 .Select(x => (x.Role, x.Party, Dungeon: useful.FirstOrDefault(d => d.Level <= x.Party.Min(i => level[i]) && d.Level <= jobLevels[x.Role])))
                 .Where(x => x.Dungeon != null)
@@ -355,8 +366,8 @@ internal static class TrustPlanner
                 .FirstOrDefault();
             if (pick.Party == null)
             {
-                // With alternating, a job with nobody left to level hands over to the other.
-                if (alternate && parties[1 - role].Any(p => p.Any(i => level[i] < cap))) { role = 1 - role; alternate = false; continue; }
+                // With alternating, a job that can't run anything now hands over to the others, picking as without alternating.
+                if (alternate) { alternate = false; continue; }
                 break;
             }
             role = pick.Role;

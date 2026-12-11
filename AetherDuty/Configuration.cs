@@ -131,6 +131,9 @@ public sealed class Configuration : IPluginConfiguration
     /// <summary>The jobs for leveling Trust members; 0 = your highest-level one of that role with a gear set.</summary>
     public uint TrustTank { get; set; }
     public uint TrustDamage { get; set; }
+    /// <summary>0: your highest-level healer with a gear set, if one is level 71 or higher. NoHealer: don't use one.</summary>
+    public uint TrustHealer { get; set; }
+    public const uint NoHealer = uint.MaxValue;
     /// <summary>Pick the squadron members with the lowest level instead of leaving your own choice.</summary>
     public bool SquadronLowest { get; set; }
     /// <summary>Give up when the Duty Finder takes longer than this.</summary>

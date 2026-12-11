@@ -33,13 +33,25 @@ internal static class TrustPlan
     private static Dictionary<uint, long> Exp => exp ??= Services.Data.GetExcelSheet<DawnContent>()
         .Where(r => r.Content.RowId != 0 && r.ExpBelowExMaxLvl > 0).GroupBy(r => r.Content.RowId).ToDictionary(g => g.Key, g => (long)g.First().ExpBelowExMaxLvl);
 
-    public static uint Tank(Configuration cfg) => cfg.TrustTank != 0 ? cfg.TrustTank : JobPlan.Highest(tank: true);
-    public static uint Damage(Configuration cfg) => cfg.TrustDamage != 0 ? cfg.TrustDamage : JobPlan.Highest(tank: false);
+    public static uint Tank(Configuration cfg) => cfg.TrustTank != 0 ? cfg.TrustTank : JobPlan.Highest(JobPlan.Role.Tank);
+    public static uint Damage(Configuration cfg) => cfg.TrustDamage != 0 ? cfg.TrustDamage : JobPlan.Highest(JobPlan.Role.Damage);
+    /// <summary>The healer job, or 0 when none is used: a healer is a third way to bring members along, not a must.</summary>
+    public static uint Healer(Configuration cfg) => cfg.TrustHealer switch
+    {
+        Configuration.NoHealer => 0,
+        0 => JobPlan.Highest(JobPlan.Role.Healer, least: 71),
+        var job => job,
+    };
+
+    /// <summary>Your jobs by the plan's role numbers: 0 tank, 1 damage, 2 healer (0 when none is used).</summary>
+    private static uint[] Jobs(Configuration cfg) => [Tank(cfg), Damage(cfg), Healer(cfg)];
 
     /// <summary>Why it can't start, or null.</summary>
     public static string? Problem(Configuration cfg)
     {
-        foreach (var (job, role) in new[] { (Tank(cfg), "tank"), (Damage(cfg), "damage") })
+        var chosen = new List<(uint, string)> { (Tank(cfg), "tank"), (Damage(cfg), "damage") };
+        if (cfg.TrustHealer is not (0 or Configuration.NoHealer)) chosen.Add((cfg.TrustHealer, "healer"));
+        foreach (var (job, role) in chosen)
         {
             if (job == 0) return $"Leveling Trust members needs a {role} job with a gear set";
             if (JobPlan.Level(job) == 0) return $"{JobPlan.Name(job)} isn't unlocked on this character";
@@ -73,7 +85,7 @@ internal static class TrustPlan
                                             bool preview)
     {
         (Duty, Party) = (null, []);
-        uint[] jobs = [Tank(cfg), Damage(cfg)];
+        uint[] jobs = Jobs(cfg);
         foreach (int ex in catalog.Duties.Where(d => d.Trust).Select(d => d.Expansion).Distinct().Order())
         {
             var dungeons = Dungeons(catalog, ex);
@@ -84,11 +96,12 @@ internal static class TrustPlan
             if (members.Count == 0 || members.All(m => m.Level >= cap)) continue;
 
             // Who can come along with each job: learned once, by switching to it and asking the game.
-            var allowed = new List<int[]>[2];
-            // The job you're on first, so a switch is only made when it's needed.
-            int[] order = jobs[1] == Services.PlayerState.ClassJob.RowId ? [1, 0] : [0, 1];
+            var allowed = new List<int[]>[jobs.Length];
+            // The job you're on first, so a switch is only made when it's needed. A role without a job brings nobody.
+            var order = Enumerable.Range(0, jobs.Length).OrderByDescending(r => jobs[r] == Services.PlayerState.ClassJob.RowId);
             foreach (int r in order)
             {
+                if (jobs[r] == 0) { allowed[r] = []; continue; }
                 if (!parties.TryGetValue((ex, jobs[r], members.Count), out var known))
                 {
                     await JobPlan.SwitchTo(jobs[r], status, ct);
@@ -106,7 +119,7 @@ internal static class TrustPlan
             var times = dungeons.ToDictionary(d => d.Id, d => Loot.Estimate.RunSeconds([], history, d.Id));
             double unknown = times.Values.Any(s => s != null) ? times.Values.Where(s => s != null).Average(s => s!.Value) : Assumed;
             var where = dungeons.Select(d => (Dungeon: new PlanDungeon(d.Id, d.Name, d.Level, Exp[d.Id], times[d.Id] ?? unknown), Measured: times[d.Id] != null)).ToList();
-            int[] levels = [JobPlan.Level(jobs[0]), JobPlan.Level(jobs[1])];
+            int[] levels = jobs.Select(j => j == 0 ? 0 : JobPlan.Level(j)).ToArray();
             double between = Between + cfg.WaitBetween;
             var toNext = ToNext(members);
             string name = ex < Names.Length ? Names[ex] : "this expansion";
@@ -185,7 +198,7 @@ internal static class TrustPlan
             Of("This plan", "The order with the least time in total, searched over every job, party and dungeon", plan, true),
             Of("Fewest runs", "The same search, counting every dungeon as equally long", fewest, false),
             Of("Lowest members first", "Each run takes whoever is lowest, on whichever job brings them", TrustPlanner.ByRule(who, cap, dungeons, levels, allowed, toNext, false, current), false),
-            Of("Switch job every run", "Like most written guides: tank, then damage, then tank, each with whoever is lowest", TrustPlanner.ByRule(who, cap, dungeons, levels, allowed, toNext, true, current), false),
+            Of("Switch job every run", "Like most written guides: a different job every run, in turn, each with whoever is lowest", TrustPlanner.ByRule(who, cap, dungeons, levels, allowed, toNext, true, current), false),
         };
         return new PlanReport(expansion, cap, rows, dungeonRows, steps, ways, between, System.DateTime.Now, result.Proven, System.Math.Max(0, result.Seconds - result.AtLeast));
     }
