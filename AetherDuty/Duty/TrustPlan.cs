@@ -159,7 +159,9 @@ internal static class TrustPlan
 
     internal sealed record MemberRow(string Name, int Level, double Into, int Runs, int Reaches);
     internal sealed record DungeonRow(string Name, int Level, long Exp, double Seconds, bool Measured, int Runs);
-    internal sealed record StepRow(int Run, string Dungeon, string Job, string Party, string Levels);
+    /// <param name="Why">Short, when a dungeon with more EXP was open to this party: why it wasn't run. Empty otherwise.</param>
+    /// <param name="WhyFull">The same, in full, for hovering.</param>
+    internal sealed record StepRow(int Run, string Dungeon, string Job, string Party, string Levels, string Why, string WhyFull);
     internal sealed record Way(string Name, string How, int Runs, double Seconds, int Switches, bool Chosen);
     /// <param name="Proven">Nothing quicker exists. Otherwise no plan can be more than Short seconds quicker.</param>
     internal sealed record PlanReport(string Expansion, int Cap, List<MemberRow> Members, List<DungeonRow> Dungeons, List<StepRow> Steps,
@@ -181,8 +183,13 @@ internal static class TrustPlan
         var dungeonRows = where.Select(w => new DungeonRow(w.Dungeon.Name, w.Dungeon.Level, w.Dungeon.Exp, w.Dungeon.Seconds, w.Measured,
                                                            plan.Count(s => s.Dungeon.Id == w.Dungeon.Id))).ToList();
         string Name(int i) => members[i].Name;
-        var steps = plan.Select((s, n) => new StepRow(n + 1, s.Dungeon.Name, JobPlan.Name(jobs[s.Role]), string.Join(", ", s.Party.Select(Name)),
-                                                      string.Join(", ", s.Party.Select(i => $"{after[n][i]}")))).ToList();
+        var start = who.Select(m => m.Level).ToArray();
+        var steps = plan.Select((s, n) =>
+        {
+            var (why, full) = TrustPlanner.Why(s, n == 0 ? start : after[n - 1], levels[s.Role], dungeons, cap, plan.Count);
+            return new StepRow(n + 1, s.Dungeon.Name, JobPlan.Name(jobs[s.Role]), string.Join(", ", s.Party.Select(Name)),
+                               string.Join(", ", s.Party.Select(i => $"{after[n][i]}")), why, full);
+        }).ToList();
 
         // A simple rule can run out of parties before everyone is there; that's said, so its fewer runs don't look better.
         bool Finishes(List<PlanStep> p) => (TrustPlanner.Levels(who, cap, p, toNext).LastOrDefault() ?? who.Select(m => m.Level).ToArray())

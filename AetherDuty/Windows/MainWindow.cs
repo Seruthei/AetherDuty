@@ -722,8 +722,9 @@ public sealed class MainWindow : AppWindow
         Widgets.Tip("AetherDuty knows the least time any order could take, from how many runs each member needs and who can share a run. " +
                     "A plan that meets it, or a search that left nothing out, is proven. Otherwise the gap to that least time is shown.");
         Widgets.Muted("How it's worked out: a run gives each of the three members the dungeon's experience, and a member has to be at a dungeon's level to come. " +
+                      $"Members stop at level {r.Cap}, and anything past it is thrown away, so what counts is how many runs each one needs, not how much EXP a run gives. " +
                       "AetherDuty tries every job, party and dungeon for every run ahead and keeps the order with the least time in total. " +
-                      $"A run counts as the dungeon's time plus {Estimate.Time(r.Between)} between runs (queueing, travel and your own wait), so fewer runs win unless a dungeon is much slower.");
+                      $"A run counts as the dungeon's time plus {Span(r.Between)} between runs (queueing, travel and your own wait), so fewer runs win unless a dungeon is much slower.");
 
         Widgets.SectionLabel("Compared with other ways");
         Table("ways", ["Way", "Runs", "Time", "Job switches"], r.Ways.Select(w => new[]
@@ -741,13 +742,21 @@ public sealed class MainWindow : AppWindow
         Table("dungeons", ["Dungeon", "Level", "EXP for each member", "A run takes", "EXP a minute", "Runs in the plan"], r.Dungeons.Select(d => new[]
         {
             d.Name, $"{d.Level}", Experience.Short(d.Exp), Estimate.Time(d.Seconds) + (d.Measured ? "" : " (assumed)"), Experience.Short((long)(d.Exp * 60 / (d.Seconds + r.Between))), $"{d.Runs}",
-        }).ToList(), r.Dungeons.Select(d => d.Measured ? "From your own runs of it" : "You haven't run it yet, so it's counted as long as the ones you have, or 20 minutes when you've run none").ToList());
+        }).ToList(), r.Dungeons.Select(d => d.Measured ? "From your last 20 finished runs of it" : "You haven't run it yet, so it's counted as long as the ones you have, or 20 minutes when you've run none").ToList());
+        Widgets.Muted($"EXP a minute isn't what picks the dungeon. A dungeon with more EXP is only worth its longer run when it gets someone to {r.Cap} a run sooner; " +
+                      $"otherwise its extra EXP is thrown away at {r.Cap}, and the shorter run wins. Where that happened, the run below says so.");
 
         Widgets.SectionLabel("The runs, in order");
-        Table("steps", ["Run", "Dungeon", "Job", "Party", "Their levels after"], r.Steps.Select(s => new[] { $"{s.Run}", s.Dungeon, s.Job, s.Party, s.Levels }).ToList(),
-              highlight: 0);
+        bool notes = r.Steps.Any(s => s.Why.Length > 0);
+        string[] heads = notes ? ["Run", "Dungeon", "Job", "Party", "Their levels after", "Why this dungeon"] : ["Run", "Dungeon", "Job", "Party", "Their levels after"];
+        Table("steps", heads, r.Steps.Select(s => notes ? new[] { $"{s.Run}", s.Dungeon, s.Job, s.Party, s.Levels, s.Why } : new[] { $"{s.Run}", s.Dungeon, s.Job, s.Party, s.Levels }).ToList(),
+              r.Steps.Select(s => s.WhyFull).ToList(), highlight: 0);
         Widgets.EndCard();
     }
+
+    /// <summary>A short time with its seconds, like 1m 30s, where Estimate.Time would round them away.</summary>
+    private static string Span(double seconds) => seconds < 3600 && (int)seconds % 60 != 0 && seconds >= 60
+        ? $"{(int)seconds / 60}m {(int)seconds % 60}s" : Estimate.Time(seconds);
 
     private static string Diff(int more) => more == 0 ? " (same)" : more > 0 ? $" (+{more})" : $" ({more})";
     private static string DiffTime(double more) => Math.Abs(more) < 60 ? " (same)" : more > 0 ? $" (+{Estimate.Time(more)})" : $" (-{Estimate.Time(-more)})";
@@ -766,7 +775,7 @@ public sealed class MainWindow : AppWindow
             {
                 ImGui.TableNextColumn();
                 Widgets.Colored(rows[i][c], i == highlight ? Theme.Accent : c == 0 ? Theme.Text : Theme.TextMuted, wrap: true);
-                if (tips != null && i < tips.Count) Widgets.Tip(tips[i]);
+                if (tips != null && i < tips.Count && tips[i].Length > 0) Widgets.Tip(tips[i]);
             }
         }
         ImGui.EndTable();

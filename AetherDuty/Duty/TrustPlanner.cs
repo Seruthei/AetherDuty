@@ -315,6 +315,33 @@ internal static class TrustPlanner
         return after;
     }
 
+    /// <summary>
+    /// Why a run isn't in a dungeon that gives more EXP, when one was open to its party: short, and in full. Empty when the
+    /// run is already in the best dungeon its party and job allow.
+    /// Running the bigger one instead never takes fewer runs in all: the plan already gets everyone to the cap, and more EXP
+    /// only keeps every later dungeon open. So the extra EXP would end up past the cap, and the shorter run saves time.
+    /// </summary>
+    /// <param name="before">Every member's level before this run.</param>
+    /// <param name="jobLevel">The level of the job this run is on.</param>
+    public static (string Short, string Full) Why(PlanStep step, int[] before, int jobLevel, IReadOnlyList<PlanDungeon> dungeons, int cap, int runs)
+    {
+        int lowest = step.Party.Min(i => before[i]);
+        var bigger = dungeons.Where(d => d.Exp > step.Dungeon.Exp && d.Level <= lowest && d.Level <= jobLevel)
+            .OrderByDescending(d => d.Exp).FirstOrDefault();
+        if (bigger == null) return ("", "");
+        double longer = bigger.Seconds - step.Dungeon.Seconds;
+        string name = bigger.Name.StartsWith("The ") ? bigger.Name[4..] : bigger.Name;
+        string time = longer >= 60 ? $"{Math.Round(longer / 60)}m" : $"{Math.Round(longer)}s";
+        string brief = longer > 0 ? $"{name} was open too, but saves no run; this is {time} shorter" : $"{name} was open too, but saves no run";
+        string full = $"{bigger.Name} was open to this party too, and gives more EXP: {Millions(bigger.Exp)} a member against {Millions(step.Dungeon.Exp)}. " +
+                      $"But members stop at level {cap}, and anything past it is thrown away. AetherDuty found no order where running {bigger.Name} here " +
+                      $"gets everyone to {cap} in fewer than {runs} runs, so its extra EXP would end up thrown away. " +
+                      (longer > 0 ? $"{step.Dungeon.Name} takes about {time} less in your runs, so it's the quicker pick." : "Either one would do.");
+        return (brief, full);
+    }
+
+    private static string Millions(long exp) => $"{exp / 1_000_000.0:0.##}M";
+
     /// <summary>Seconds a list of runs takes, with the time between runs.</summary>
     public static double Seconds(IEnumerable<PlanStep> steps, double between = 90) => steps.Sum(s => s.Dungeon.Seconds + between);
 
