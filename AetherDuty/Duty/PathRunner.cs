@@ -260,11 +260,15 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
     {
         bool line = s.Name == "MoveTo" && s.Arg(0).Equals("false", StringComparison.OrdinalIgnoreCase);
         float near = s.Name == "Interactable" ? 2f : s.Name is "Boss" or "KillInRange" ? 1.5f : 0.6f;
-        return await Walk(s.Position, near, line, stopAtBoss: s.Name == "Boss", ct);
+        return await Walk(s.Position, near, line, stopAtBoss: s.Name == "Boss", ct, s);
     }
 
-    private async Task<bool> Walk(Vector3 to, float near, bool line, bool stopAtBoss, CancellationToken ct)
+    /// <param name="step">The step being walked to, so being moved can count as having done it.</param>
+    private async Task<bool> Walk(Vector3 to, float near, bool line, bool stopAtBoss, CancellationToken ct, PathStep? step = null)
     {
+        // A step that repeats until you're somewhere else, like a terminal that takes you up: whoever uses it, a Duty Support
+        // member too, takes the whole party, maybe before you got there. Then there's nothing left to walk to.
+        bool pending = step != null && step.While.Count + step.Until.Count > 0 && PathRules.Again(step);
         float best = float.MaxValue, before = float.MaxValue;
         var since = Pause.Now;
         int nudges = 0, moved = 0;
@@ -274,6 +278,14 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
             if (Finished || GameUi.Dead) { Ipc.StopMoving(); return false; }
             float d = Vector3.Distance(GameUi.Position, to);
             if (d <= near) { Ipc.StopMoving(); return true; }
+            if (pending && d > 20 && GameUi.Ready && !PathRules.Again(step!))
+            {
+                RunLog.Add($"Step {Index + 1} is done already, at {GameUi.Position}: it repeats until you're somewhere, and you are");
+                await DropPath(ct);
+                Index++;
+                repeatingSince = -1;
+                return false;
+            }
             // Stepping onto a square of a board can start its fight, somewhere else, before you're in the middle of it.
             if (board != null && before < 8 && d > 40) { Ipc.StopMoving(); return true; }
             before = d;
@@ -810,15 +822,18 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
     {
         if (stopForCombat) await OutOfCombat(ct);
         if (!await Wait.For(() => GameUi.Find(id) is { IsTargetable: true }, 5000, ct)) return true;   // already used
+        Vector3? usedAt = null;
         for (int tries = 0; tries < 12; tries++)
         {
             if (GameUi.Dead) return false;
+            // It took you somewhere else, like a terminal that takes you up. Walking back to it would undo that.
+            if (usedAt is { } u && GameUi.Ready && Vector3.Distance(GameUi.Position, u) > 15) return true;
             if (GameUi.YesNo(true) || GameUi.ClickTalk()) { await Wait.Ms(500, ct); continue; }
             var o = GameUi.Find(id);
             if (o is not { IsTargetable: true } || GameUi.Loading) return true;
             if (Vector3.Distance(o.Position, GameUi.Position) > 4.5f) { if (!Ipc.Moving) Ipc.PathTo(o.Position); await Wait.Ms(700, ct); continue; }
             Ipc.StopMoving();
-            if (GameUi.Ready) GameUi.Interact(o);
+            if (GameUi.Ready) { usedAt ??= GameUi.Position; GameUi.Interact(o); }
             await Wait.Ms(600, ct);
             await Wait.For(() => !GameUi.Occupied || GameUi.IsReady("SelectYesno") || GameUi.IsReady("Talk"), 15_000, ct);
             if (GameUi.IsReady("SelectString")) return true;             // the next step picks the entry

@@ -118,8 +118,27 @@ internal static class TrustPlan
             // A dungeon you haven't run counts as long as the ones you have, so it's neither favoured nor avoided for that.
             var times = dungeons.ToDictionary(d => d.Id, d => Loot.Estimate.RunSeconds([], history, d.Id));
             double unknown = times.Values.Any(s => s != null) ? times.Values.Where(s => s != null).Average(s => s!.Value) : Assumed;
-            var where = dungeons.Select(d => (Dungeon: new PlanDungeon(d.Id, d.Name, d.Level, Exp[d.Id], times[d.Id] ?? unknown), Measured: times[d.Id] != null)).ToList();
+            // Your jobs can clear at different speeds: each job's own runs, then those of the same kind of job, then any job.
+            var past = history.Where(r => r.Completed && r.Seconds > 30).ToList();
+            string[] abbr = jobs.Select(JobPlan.Abbreviation).ToArray();
+            var byJob = dungeons.ToDictionary(d => d.Id, d =>
+            {
+                var runs = past.Where(r => r.Duty == d.Id).Select(r => (r.Job, r.Seconds)).ToList();
+                return abbr.Select(a => a.Length == 0 ? (null, TimeFrom.None, "") : JobTimes.For(a, runs)).ToArray();
+            });
+            var where = dungeons.Select(d => (Dungeon: new PlanDungeon(d.Id, d.Name, d.Level, Exp[d.Id], times[d.Id] ?? unknown,
+                byJob[d.Id].Select(t => t.Seconds ?? 0).ToArray()), Measured: times[d.Id] != null)).ToList();
+            JobTimesNote = dungeons.DistinctBy(d => d.Name).ToDictionary(d => d.Name, d => string.Join("\n", byJob[d.Id].Select((t, r) => abbr[r].Length == 0 ? "" : $"{JobPlan.Name(jobs[r])}: " + t.From switch
+            {
+                TimeFrom.Job => $"{Loot.Estimate.Time(t.Seconds!.Value)}, from your runs on it",
+                TimeFrom.Alike => $"{Loot.Estimate.Time(t.Seconds!.Value)}, from your runs on {t.Jobs} until it has its own",
+                TimeFrom.AnyJob => $"{Loot.Estimate.Time(t.Seconds!.Value)}, from your runs on any job until it or one like it has some",
+                _ => $"{Loot.Estimate.Time(times[d.Id] ?? unknown)}, not run yet",
+            }).Where(s => s.Length > 0)));
             int[] levels = jobs.Select(j => j == 0 ? 0 : JobPlan.Level(j)).ToArray();
+            long[] jobExp = jobs.Select(j => j == 0 ? 0 : JobPlan.ExpInto(j)).ToArray();
+            // What your job gets from a run, without bonuses: the game's figure, so the projection is on the safe side.
+            var runExp = dungeons.ToDictionary(d => d.Id, d => (long)d.Exp);
             double between = Between + cfg.WaitBetween;
             var toNext = ToNext(members);
             string name = ex < Names.Length ? Names[ex] : "this expansion";
@@ -128,7 +147,9 @@ internal static class TrustPlan
             var (plan, report) = await Task.Run(() =>
             {
                 var found = TrustPlanner.Solve(who, cap, where.Select(w => w.Dungeon).ToList(), levels, allowed, toNext, current, between);
-                return (found.Steps, Explain(name, cap, members, who, where, levels, allowed, toNext, current, between, jobs, found));
+                var ahead = TrustPlanner.Project(found.Steps, who, cap, where.Select(w => w.Dungeon).ToList(), levels, jobExp, allowed, toNext,
+                    id => runExp.GetValueOrDefault(id), Experience.ToNext, between);
+                return (found.Steps, Explain(name, cap, members, who, where, levels, allowed, toNext, current, between, jobs, found, ahead));
             }, ct);
             Report = report;
             if (plan.Count == 0)
@@ -150,6 +171,9 @@ internal static class TrustPlan
         return Summary;
     }
 
+    /// <summary>For each dungeon of the last plan, the time it counts as on each of your jobs and where that came from.</summary>
+    public static Dictionary<string, string> JobTimesNote { get; private set; } = [];
+
     /// <summary>Seconds a run is counted as when you haven't run that dungeon yet.</summary>
     public const double Assumed = 1200;
     /// <summary>Seconds between runs on top of your own wait: queueing, loading, travel.</summary>
@@ -164,15 +188,19 @@ internal static class TrustPlan
     internal sealed record StepRow(int Run, string Dungeon, string Job, string Party, string Levels, string Why, string WhyFull);
     internal sealed record Way(string Name, string How, int Runs, double Seconds, int Switches, bool Chosen);
     /// <param name="Proven">Nothing quicker exists. Otherwise no plan can be more than Short seconds quicker.</param>
+    /// <param name="Ahead">The runs as they're expected to go, re-planned whenever one of your jobs levels into a new dungeon.</param>
+    /// <param name="Changes">What changes the plan along the way, in order. Empty when nothing is expected to.</param>
     internal sealed record PlanReport(string Expansion, int Cap, List<MemberRow> Members, List<DungeonRow> Dungeons, List<StepRow> Steps,
-                                      List<Way> Ways, double Between, System.DateTime When, bool Proven, double Short);
+                                      List<Way> Ways, double Between, System.DateTime When, bool Proven, double Short,
+                                      List<StepRow> Ahead, List<string> Changes, int AheadRuns, double AheadSeconds);
 
     /// <summary>The last plan worked out, with everything that went into it, or null.</summary>
     public static PlanReport? Report { get; private set; }
 
     private static PlanReport Explain(string expansion, int cap, List<Trust.Member> members, List<PlanMember> who,
                                       List<(PlanDungeon Dungeon, bool Measured)> where, int[] levels, List<int[]>[] allowed,
-                                      System.Func<int, long> toNext, int current, double between, uint[] jobs, PlanResult result)
+                                      System.Func<int, long> toNext, int current, double between, uint[] jobs, PlanResult result,
+                                      List<TrustPlanner.Projected> ahead)
     {
         var plan = result.Steps;
         var dungeons = where.Select(w => w.Dungeon).ToList();
@@ -197,8 +225,8 @@ internal static class TrustPlan
         Way Of(string name, string how, List<PlanStep> p, bool chosen) =>
             new(Finishes(p) ? name : name + " (gets stuck before everyone is leveled)", how, p.Count, TrustPlanner.Seconds(p, between) + TrustPlanner.Switches(p, current) * TrustPlanner.SwitchSeconds, TrustPlanner.Switches(p, current), chosen);
         // With every dungeon equally long, the quickest plan is the one with the fewest runs already.
-        var fewest = dungeons.Select(d => d.Seconds).Distinct().Count() <= 1 ? plan
-            : TrustPlanner.Plan(who, cap, dungeons.Select(d => d with { Seconds = Assumed }).ToList(), levels, allowed, toNext, current, between, budgetMs: 4000)
+        var fewest = dungeons.SelectMany(d => Enumerable.Range(0, jobs.Length).Select(d.Time)).Distinct().Count() <= 1 ? plan
+            : TrustPlanner.Plan(who, cap, dungeons.Select(d => d with { Seconds = Assumed, ByRole = null }).ToList(), levels, allowed, toNext, current, between, budgetMs: 4000)
                 .Select(s => s with { Dungeon = dungeons.First(d => d.Id == s.Dungeon.Id) }).ToList();
         var ways = new List<Way>
         {
@@ -207,7 +235,18 @@ internal static class TrustPlan
             Of("Lowest members first", "Each run takes whoever is lowest, on whichever job brings them", TrustPlanner.ByRule(who, cap, dungeons, levels, allowed, toNext, false, current), false),
             Of("Switch job every run", "Like most written guides: a different job every run, in turn, each with whoever is lowest", TrustPlanner.ByRule(who, cap, dungeons, levels, allowed, toNext, true, current), false),
         };
-        return new PlanReport(expansion, cap, rows, dungeonRows, steps, ways, between, System.DateTime.Now, result.Proven, System.Math.Max(0, result.Seconds - result.AtLeast));
+        // The runs as they're expected to go, with what changes the plan.
+        var aheadSteps = ahead.Select(a => a.Step).ToList();
+        var aheadAfter = TrustPlanner.Levels(who, cap, aheadSteps, toNext);
+        var aheadRows = ahead.Select((a, n) => new StepRow(n + 1, a.Step.Dungeon.Name, $"{JobPlan.Name(jobs[a.Step.Role])} ({a.JobLevel})",
+            string.Join(", ", a.Step.Party.Select(Name)), string.Join(", ", a.Step.Party.Select(i => $"{aheadAfter[n][i]}")),
+            a.Replanned ? "Worked out again after this run" : "",
+            a.Replanned ? $"{JobPlan.Name(jobs[a.Step.Role])} reaches level {a.JobLevel} here, which opens " +
+                          string.Join(", ", dungeons.Where(d => d.Level > a.WasLevel && d.Level <= a.JobLevel).Select(d => d.Name)) +
+                          " for it. AetherDuty works the plan out again before every run, so from the next run it's expected to use that." : "")).ToList();
+        var changes = aheadRows.Where(s => s.Why.Length > 0).Select(s => $"After run {s.Run}: {s.WhyFull}").ToList();
+        return new PlanReport(expansion, cap, rows, dungeonRows, steps, ways, between, System.DateTime.Now, result.Proven, System.Math.Max(0, result.Seconds - result.AtLeast),
+                              aheadRows, changes, aheadSteps.Count, TrustPlanner.Seconds(aheadSteps, between) + TrustPlanner.Switches(aheadSteps, current) * TrustPlanner.SwitchSeconds);
     }
 
     /// <summary>

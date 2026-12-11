@@ -8,7 +8,14 @@ namespace AetherDuty.Duty;
 internal sealed record PlanMember(string Name, int Level, long Exp);
 
 /// <summary>A Trust dungeon, the experience it gives each member below the expansion's highest level, and how long a run takes.</summary>
-internal sealed record PlanDungeon(uint Id, string Name, int Level, long Exp, double Seconds = 1200);
+/// <param name="Seconds">How long a run takes on any job.</param>
+/// <param name="ByRole">How long it takes on each of your jobs, when known apart; Seconds for the rest.</param>
+internal sealed record PlanDungeon(uint Id, string Name, int Level, long Exp, double Seconds = 1200, double[]? ByRole = null)
+{
+    public double Time(int role) => ByRole is { } t && role >= 0 && role < t.Length && t[role] > 0 ? t[role] : Seconds;
+    /// <summary>The quickest it can take on any job, for the least time a plan could still need.</summary>
+    public double Fastest => ByRole is { Length: > 0 } t ? System.Math.Min(Seconds, t.Where(s => s > 0).DefaultIfEmpty(Seconds).Min()) : Seconds;
+}
 
 /// <summary>One run: which of your jobs (0 tank, 1 damage, 2 healer), who comes along, and where.</summary>
 internal sealed record PlanStep(int Role, int[] Party, PlanDungeon Dungeon);
@@ -101,7 +108,7 @@ internal static class TrustPlanner
         var open = Enumerable.Range(0, roles).Select(r => all.Where(d => d.Dungeon.Level <= jobLevels[r]).ToArray()).ToArray();
         var either = all.Where(d => d.Dungeon.Level <= jobLevels.Max()).ToArray();
         if (either.Length == 0) return nothing;
-        double cheapest = either.Min(d => d.Dungeon.Seconds) + between;
+        double cheapest = either.Min(d => d.Dungeon.Fastest) + between;
 
         // The fewest runs one member could still need: every run the best dungeon their own level opens.
         // No party can do better for them, since a party runs at its lowest member's level.
@@ -234,9 +241,10 @@ internal static class TrustPlanner
                             double fastest = double.MaxValue;
                             foreach (var (d, wants) in open[role])
                             {
-                                if (wants > lowest || d.Seconds >= fastest) continue;
-                                fastest = d.Seconds;
-                                double cost = x.Cost + d.Seconds + between + turn;
+                                double took = d.Time(role);
+                                if (wants > lowest || took >= fastest) continue;
+                                fastest = took;
+                                double cost = x.Cost + took + between + turn;
                                 if (cost >= bestCost - Tie) continue;
                                 Array.Copy(x.Total, child, n);
                                 foreach (int i in party) child[i] = Math.Min(top, child[i] + d.Exp);
@@ -329,7 +337,7 @@ internal static class TrustPlanner
         var bigger = dungeons.Where(d => d.Exp > step.Dungeon.Exp && d.Level <= lowest && d.Level <= jobLevel)
             .OrderByDescending(d => d.Exp).FirstOrDefault();
         if (bigger == null) return ("", "");
-        double longer = bigger.Seconds - step.Dungeon.Seconds;
+        double longer = bigger.Time(step.Role) - step.Dungeon.Time(step.Role);
         string name = bigger.Name.StartsWith("The ") ? bigger.Name[4..] : bigger.Name;
         string time = longer >= 60 ? $"{Math.Round(longer / 60)}m" : $"{Math.Round(longer)}s";
         string brief = longer > 0 ? $"{name} was open too, but saves no run; this is {time} shorter" : $"{name} was open too, but saves no run";
@@ -342,8 +350,55 @@ internal static class TrustPlanner
 
     private static string Millions(long exp) => $"{exp / 1_000_000.0:0.##}M";
 
+    /// <summary>One run of a projection, and what it's expected to do for your job.</summary>
+    /// <param name="JobLevel">The level of the run's job after it.</param>
+    /// <param name="Replanned">The plan was worked out again after this run, because the job reached a level that opens a dungeon.</param>
+    internal sealed record Projected(PlanStep Step, int WasLevel, int JobLevel, bool Replanned);
+
+    /// <summary>
+    /// The runs as AetherDuty is expected to do them. A plan keeps your jobs' levels as they are, but your job earns EXP every
+    /// run too. Before every run the plan is worked out again; it only comes out differently when a job has reached a level
+    /// that opens a dungeon it couldn't enter, so that's when it's worked out again here.
+    /// </summary>
+    /// <param name="plan">The plan worked out now.</param>
+    /// <param name="jobExp">The EXP each of your jobs has into its level.</param>
+    /// <param name="runExp">The EXP your job gets from a run of a dungeon.</param>
+    /// <param name="jobToNext">EXP from a level to the next, for your jobs.</param>
+    public static List<Projected> Project(List<PlanStep> plan, IReadOnlyList<PlanMember> members, int cap, IReadOnlyList<PlanDungeon> dungeons,
+                                          int[] jobLevels, long[] jobExp, IReadOnlyList<int[]>[] parties, Func<int, long> toNext,
+                                          Func<uint, long> runExp, Func<int, long> jobToNext, double between, long budgetMs = 1500)
+    {
+        var who = members.ToList();
+        var levels = (int[])jobLevels.Clone();
+        var exp = (long[])jobExp.Clone();
+        var rest = plan;
+        var done = new List<Projected>();
+        while (rest.Count > 0 && done.Count < 300)
+        {
+            var step = rest[0];
+            // The members, as the run leaves them.
+            var after = Levels(who, cap, [step], toNext)[0];
+            var into = who.Select(m => m.Exp).ToArray();
+            foreach (int i in step.Party)
+            {
+                if (who[i].Level >= cap) continue;
+                into[i] += step.Dungeon.Exp;
+                for (int l = who[i].Level; l < after[i]; l++) into[i] -= toNext(l);
+            }
+            who = who.Select((m, i) => m with { Level = after[i], Exp = after[i] >= cap ? 0 : into[i] }).ToList();
+            // Your job, as the run leaves it.
+            int r = step.Role, was = levels[r];
+            exp[r] += runExp(step.Dungeon.Id);
+            while (levels[r] < cap && jobToNext(levels[r]) > 0 && exp[r] >= jobToNext(levels[r])) { exp[r] -= jobToNext(levels[r]); levels[r]++; }
+            bool opens = dungeons.Any(d => d.Level > was && d.Level <= levels[r]);
+            done.Add(new Projected(step, was, levels[r], opens));
+            rest = opens ? Solve(who, cap, dungeons, levels, parties, toNext, r, between, 5000, budgetMs).Steps : rest.Skip(1).ToList();
+        }
+        return done;
+    }
+
     /// <summary>Seconds a list of runs takes, with the time between runs.</summary>
-    public static double Seconds(IEnumerable<PlanStep> steps, double between = 90) => steps.Sum(s => s.Dungeon.Seconds + between);
+    public static double Seconds(IEnumerable<PlanStep> steps, double between = 90) => steps.Sum(s => s.Dungeon.Time(s.Role) + between);
 
     /// <summary>How often the job changes along a list of runs.</summary>
     public static int Switches(IReadOnlyList<PlanStep> steps, int lastRole = -1)

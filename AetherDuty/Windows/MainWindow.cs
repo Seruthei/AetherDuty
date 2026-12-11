@@ -710,6 +710,9 @@ public sealed class MainWindow : AppWindow
     }
 
     /// <summary>Everything that went into the Trust plan, so you can see why it's this order and what the other ways would take.</summary>
+    /// <summary>0: the plan as worked out now. 1: as it's expected to re-plan as your jobs level up.</summary>
+    private int runsView;
+
     private void TrustPlanCard(float width)
     {
         if (Duty.TrustPlan.Report is not { } r) return;
@@ -742,15 +745,35 @@ public sealed class MainWindow : AppWindow
         Table("dungeons", ["Dungeon", "Level", "EXP for each member", "A run takes", "EXP a minute", "Runs in the plan"], r.Dungeons.Select(d => new[]
         {
             d.Name, $"{d.Level}", Experience.Short(d.Exp), Estimate.Time(d.Seconds) + (d.Measured ? "" : " (assumed)"), Experience.Short((long)(d.Exp * 60 / (d.Seconds + r.Between))), $"{d.Runs}",
-        }).ToList(), r.Dungeons.Select(d => d.Measured ? "From your last 20 finished runs of it" : "You haven't run it yet, so it's counted as long as the ones you have, or 20 minutes when you've run none").ToList());
+        }).ToList(), r.Dungeons.Select(d => (d.Measured ? "From your last 20 finished runs of it, on any job." : "You haven't run it yet, so it's counted as long as the ones you have, or 20 minutes when you've run none.")
+            + (Duty.TrustPlan.JobTimesNote.TryGetValue(d.Name, out var jobs) && jobs.Length > 0 ? "\n\nOn each of your jobs, since they can clear at different speeds:\n" + jobs : "")).ToList());
         Widgets.Muted($"EXP a minute isn't what picks the dungeon. A dungeon with more EXP is only worth its longer run when it gets someone to {r.Cap} a run sooner; " +
                       $"otherwise its extra EXP is thrown away at {r.Cap}, and the shorter run wins. Where that happened, the run below says so.");
 
         Widgets.SectionLabel("The runs, in order");
-        bool notes = r.Steps.Any(s => s.Why.Length > 0);
-        string[] heads = notes ? ["Run", "Dungeon", "Job", "Party", "Their levels after", "Why this dungeon"] : ["Run", "Dungeon", "Job", "Party", "Their levels after"];
-        Table("steps", heads, r.Steps.Select(s => notes ? new[] { $"{s.Run}", s.Dungeon, s.Job, s.Party, s.Levels, s.Why } : new[] { $"{s.Run}", s.Dungeon, s.Job, s.Party, s.Levels }).ToList(),
-              r.Steps.Select(s => s.WhyFull).ToList(), highlight: 0);
+        Widgets.Segmented("##runsview", ref runsView, ["This plan", "As it's expected to re-plan"], Theme.Px(360));
+        Widgets.Tip("This plan keeps your jobs at the levels they have now. But your job earns EXP every run too, and AetherDuty works the plan out " +
+                    "again before every run. \"As it's expected to re-plan\" follows that: when a job reaches a level that opens a dungeon, the runs after it change.");
+        if (runsView == 0)
+        {
+            bool notes = r.Steps.Any(s => s.Why.Length > 0);
+            string[] heads = notes ? ["Run", "Dungeon", "Job", "Party", "Their levels after", "Why this dungeon"] : ["Run", "Dungeon", "Job", "Party", "Their levels after"];
+            Table("steps", heads, r.Steps.Select(s => notes ? new[] { $"{s.Run}", s.Dungeon, s.Job, s.Party, s.Levels, s.Why } : new[] { $"{s.Run}", s.Dungeon, s.Job, s.Party, s.Levels }).ToList(),
+                  r.Steps.Select(s => s.WhyFull).ToList(), highlight: 0);
+        }
+        else
+        {
+            if (r.Changes.Count == 0)
+                Widgets.Muted("No change expected: none of your jobs reaches a level that opens another dungeon along the way, so the runs are the same as the plan's.");
+            else
+            {
+                Widgets.Colored($"{r.AheadRuns} runs, about {Estimate.Time(r.AheadSeconds)}" + Diff(r.AheadRuns - chosen.Runs) + DiffTime(r.AheadSeconds - chosen.Seconds) + " against this plan.", Theme.Text, wrap: true);
+                foreach (var c in r.Changes) Widgets.Muted(c);
+                Widgets.Faint("Your job's EXP is counted without bonuses, so with them it can level sooner than this.");
+            }
+            Table("ahead", ["Run", "Dungeon", "Job (level after)", "Party", "Their levels after", "Re-planned"],
+                  r.Ahead.Select(s => new[] { $"{s.Run}", s.Dungeon, s.Job, s.Party, s.Levels, s.Why }).ToList(), r.Ahead.Select(s => s.WhyFull).ToList(), highlight: 0);
+        }
         Widgets.EndCard();
     }
 

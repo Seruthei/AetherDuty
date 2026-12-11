@@ -24,6 +24,12 @@ internal static class JobPlan
     public static string Name(uint job) => Services.Data.GetExcelSheet<ClassJob>().GetRowOrDefault(job) is { } c
         ? Capital(c.Name.ExtractText()) : "that job";
 
+    /// <summary>The EXP a job has into its level.</summary>
+    public static long ExpInto(uint job) => Services.Data.GetExcelSheet<ClassJob>().GetRowOrDefault(job) is { } c ? Services.PlayerState.GetClassJobExperience(c) : 0;
+
+    /// <summary>"WAR", as the run history keeps it. Empty for no job.</summary>
+    public static string Abbreviation(uint job) => job == 0 ? "" : Services.Data.GetExcelSheet<ClassJob>().GetRowOrDefault(job) is { } c ? c.Abbreviation.ExtractText() : "";
+
     private static string Capital(string s) => s.Length == 0 ? s : char.ToUpperInvariant(s[0]) + s[1..];
 
     /// <summary>The job's level on this character, 0 if it isn't unlocked.</summary>

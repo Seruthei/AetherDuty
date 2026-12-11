@@ -50,6 +50,10 @@ It compares itself with the usual ways of doing it, and every run says why it pi
 Why the dungeon with the most EXP isn't always the pick: members stop at the level cap, and EXP past it is thrown away. AetherDuty only
 takes the longer dungeon when it saves a whole run.
 
+Run times are kept for each of your jobs, since a tank and a damage job can clear at different speeds; a job you haven't run a
+dungeon on borrows the time from one of the same kind. And since your own jobs level up along the way, the plan can also be shown
+as it's expected to re-plan, with where a job opens a new dungeon.
+
 ![Two bar charts: for a member 25M EXP from 90, Tower of Zot and Tower of Babil both take 4 runs, so the shorter Zot wins; at 30M, Babil saves a run and wins](images/why-fewer-runs.png)
 
 ### When something goes wrong
