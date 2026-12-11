@@ -177,7 +177,7 @@ public sealed class Session : IDisposable
                 // Another job is put on at Start, so what this one can run doesn't matter.
                 else if (LevelingJobs && JobPlan.Next(cfg)?.Job != Services.PlayerState.ClassJob.RowId) { }
                 else if (Services.PlayerState.Level >= MaxLevel()) p.Add("This job is at its highest level; switch to one that still needs experience");
-                else if (!GameUi.InDuty && catalog.ForLeveling() == null) p.Add("There's no Duty Support dungeon your current job can run for leveling");
+                else if (!GameUi.InDuty && catalog.ForLeveling(History.Runs) == null) p.Add("There's no Duty Support dungeon your current job can run for leveling");
                 break;
         }
         if (Reached() is { } done) p.Add(new Problem(done, new Fix("Change that", Page: "Goals")));
@@ -301,7 +301,7 @@ public sealed class Session : IDisposable
                 if (Services.PlayerState.Level >= MaxLevel()) return (null, default, $"This job reached level {Services.PlayerState.Level}");
                 catalog.CheckCharacter();
                 int gear = Inventory.EquippedItemLevel();
-                var level = catalog.ForLeveling([.. partyless, .. refused.Where(r => gear <= r.Value).Select(r => r.Key)]);
+                var level = catalog.ForLeveling(History.Runs, [.. partyless, .. refused.Where(r => gear <= r.Value).Select(r => r.Key)]);
                 return (level, level == null ? default : catalog.LevelingWay(level), "There's no dungeon left your job can run for leveling");
             default:
                 return cfg.Runs > 0 && RunsDone >= cfg.Runs ? (null, default, $"Finished {Count(RunsDone)}") : (catalog.Selected, cfg.Entry, "No duty is picked");
@@ -1088,7 +1088,7 @@ public sealed class Session : IDisposable
             RunLogs.Ended(result.Length == 0 ? "Finished" : result);
             History.Add(new RunRecord(DateTime.Now, d.Id, Services.PlayerState.ClassJob.ValueNullable?.Abbreviation.ExtractText() ?? "", Services.PlayerState.Level,
                 Took().TotalSeconds, runner.Deaths, result)
-                { Exp = earned, Whole = !inside && result.Length == 0, Bonuses = bonuses });
+                { Exp = earned, Whole = !inside && result.Length == 0, Bonuses = bonuses, Skipped = Game.Ipc.SkipsCutscenes });
             deaths += runner.Deaths;
             if (result.Length > 0 && result != "Stopped" && !lost) failedRuns++;      // "Stopped" is you pressing Stop
             if (!ran.Contains(d.Name)) ran.Add(d.Name);

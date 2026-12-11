@@ -22,6 +22,13 @@ public static class Estimate
         return past.Count > 0 ? past.Average(r => r.Seconds) : null;
     }
 
+    /// <summary>
+    /// How long your runs of a dungeon take, for leveling, or null when you haven't run it. For Castrum Meridianum and
+    /// The Praetorium only runs with cutscenes skipped the same way as now count, since their cutscenes are so long.
+    /// </summary>
+    public static double? LevelSeconds(IEnumerable<RunRecord> history, Duty.DutyInfo d, bool skipping) =>
+        RunSeconds([], Duty.PathRules.LongCutscenes(d.Territory) ? history.Where(r => r.Skipped == skipping) : history, d.Id);
+
     public static string Time(double seconds)
     {
         var t = TimeSpan.FromSeconds(Math.Max(0, seconds));

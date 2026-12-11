@@ -15,8 +15,9 @@ pick safe from desynthesis, Grand Company turn-ins and discarding, and stops onc
 
 ## Why AetherDuty
 
-- **Leveling that does the math.** It picks the dungeon with the most EXP for your job and gear, counts your bonuses, and tells
-  you about how many runs the next level takes.
+- **Leveling that does the math.** It picks the dungeon with the most EXP an hour for your job and gear, using your own run
+  times, counts your bonuses, and tells you about how many runs the next level takes. With the SkipCutscene plugin, it runs
+  The Praetorium from 50 to 62.
 - **Your loot stays safe.** Keep any item from a duty's loot table, set how many you want, and the runs stop once you have them.
   Desynthesis and turn-ins only touch what the runs brought in, and the log says why anything stayed.
 - **It carries on by itself.** If you die too often it leaves and tries again, if the game disconnects it logs back in, and
@@ -92,7 +93,7 @@ before, you can remove it so nothing shows up twice.
 
 ## What it does
 
-- **Running:** one duty, a playlist, or leveling that picks the dungeon with the most EXP for your job and gear.
+- **Running:** one duty, a playlist, or leveling that picks the dungeon with the most EXP an hour for your job and gear.
 - **Leveling several jobs:** list jobs and the level for each, like Ninja to 80 and then Warrior. Between runs it puts on the next
   job's gear set and carries on. Off until you turn it on.
 - **Leveling Trust members:** gets every Trust member to their highest level in the fewest runs, from wherever each one is now.

@@ -168,9 +168,23 @@ public sealed class Catalog(Configuration cfg)
     public DutyInfo? Find(uint id) => Duties.Find(d => d.Id == id);
     public DutyInfo? Selected => Find(cfg.SelectedDuty);
 
-    /// <summary>The dungeon that gives your current job the most EXP with Duty Support.</summary>
+    /// <summary>The dungeon that levels your current job quickest: the most EXP an hour, with your own run times.</summary>
     /// <param name="not">Dungeons to pass over, because no Trust party can be made for them.</param>
-    public DutyInfo? ForLeveling(HashSet<uint>? not = null) => MostExp(LevelingOptions().Where(d => not?.Contains(d.Id) != true));
+    public DutyInfo? ForLeveling(IReadOnlyCollection<RunRecord> history, HashSet<uint>? not = null)
+    {
+        var options = LevelingOptions().Where(d => not?.Contains(d.Id) != true).ToList();
+        bool skipping = Game.Ipc.SkipsCutscenes;
+        bool first = PraetoriumFirst(skipping);
+        var best = LevelPick.Best(options.Select(d => new LevelOption(d.Id, d.Exp, d.Level, d.ItemLevel, Loot.Estimate.LevelSeconds(history, d, skipping),
+            first && d.Territory == PathRules.Praetorium)).ToList());
+        return best == null ? null : options.Find(d => d.Id == best.Id);
+    }
+
+    /// <summary>
+    /// With its cutscenes skipped, The Praetorium is the quickest leveling from 50 to 62, so until you've run it that way
+    /// it's picked first. After that your own time decides, like for any dungeon.
+    /// </summary>
+    public static bool PraetoriumFirst(bool skipping) => skipping && Services.PlayerState.Level is >= 50 and <= 62;
 
     /// <summary>Every dungeon your current job could level in.</summary>
     public IEnumerable<DutyInfo> LevelingOptions() =>

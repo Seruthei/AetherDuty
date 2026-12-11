@@ -237,13 +237,19 @@ internal sealed class Insights(Configuration cfg, Catalog catalog, LootTables lo
         }
     }
 
-    private sealed record ExpRow(DutyInfo Duty, long? Yours, double? Seconds, List<(ExpKind Kind, double Amount)> Parts, string Why)
+    /// <param name="Seconds">Your own time, or null when you haven't run it.</param>
+    /// <param name="Counted">The time it counts as when picking: yours, or the average of the ones you have run.</param>
+    private sealed record ExpRow(DutyInfo Duty, long? Yours, double? Seconds, double Counted, List<(ExpKind Kind, double Amount)> Parts, string Why)
     {
+        /// <summary>What picks the dungeon: the game's EXP without bonuses, over the time a run counts as.</summary>
+        public double Hour => Duty.Exp * 3600 / Counted;
         public double Total { get; } = Parts.Sum(x => x.Amount);
         public double Extra => Total - Duty.Exp;
     }
     private List<ExpBonus> bonuses = [];
-    private int runsToNext;
+    private int runsToNext, measured;
+    private bool skipping;
+    private double unrunAs;
     private List<ExpRow> exp = [];
     private uint expPick;
     private ExpState me;
@@ -258,11 +264,18 @@ internal sealed class Insights(Configuration cfg, Catalog catalog, LootTables lo
         if ((levelTakes = Experience.ToNext(me.Level)) <= 0 || me.Level >= Session.MaxLevel()) return;
         bonuses = ExpBonuses.Active();
         long pool = ExpBonuses.RestedPool;
-        exp = Experience.Compare(catalog.LevelingOptions()).Select(d => new ExpRow(d, Experience.Yours(session.History.Runs, d.Id), Estimate.RunSeconds([], session.History.Runs, d.Id),
-            ExpBonuses.Run(d.Exp - d.FinishExp, d.FinishExp, bonuses, pool).OrderBy(x => x.Key).Select(x => (x.Key, x.Value)).ToList(),
-            ExpBonuses.Explain(d.Exp - d.FinishExp, d.FinishExp, bonuses, pool))).ToList();
-        var now = session.Running ? session.Current : catalog.ForLeveling();
+        var options = catalog.LevelingOptions().ToList();
+        skipping = Game.Ipc.SkipsCutscenes;
+        var own = options.Select(d => Estimate.LevelSeconds(session.History.Runs, d, skipping)).ToList();
+        var counted = LevelPick.Times(own);
+        var times = options.Select((d, i) => (d.Id, Own: own[i], Counted: counted[i])).ToDictionary(x => x.Id);
+        var now = session.Running ? session.Current : catalog.ForLeveling(session.History.Runs);
         expPick = now?.Id ?? 0;
+        exp = Experience.Compare(options, now).Select(d => new ExpRow(d, Experience.Yours(session.History.Runs, d.Id), times[d.Id].Own, times[d.Id].Counted,
+            ExpBonuses.Run(d.Exp - d.FinishExp, d.FinishExp, bonuses, pool).OrderBy(x => x.Key).Select(x => (x.Key, x.Value)).ToList(),
+            ExpBonuses.Explain(d.Exp - d.FinishExp, d.FinishExp, bonuses, pool))).OrderByDescending(x => x.Duty.Id == expPick).ToList();   // the picked one at the top
+        measured = own.Count(s => s is > 0);
+        unrunAs = measured > 0 ? own.Where(s => s is > 0).Average(s => s!.Value) : LevelPick.Assumed;
         runsToNext = now == null ? 0 : ExpBonuses.Runs(Math.Max(1, levelTakes - me.Exp), now.Exp - now.FinishExp, now.FinishExp, bonuses, pool, Experience.Factor(session.History.Runs, now));
     }
 
@@ -285,6 +298,15 @@ internal sealed class Insights(Configuration cfg, Catalog catalog, LootTables lo
             Widgets.Space(1);
         }
         else Widgets.Faint("You have no EXP bonus right now. Food gives 3%.");
+        Widgets.Muted("The pick is the most EXP an hour: what a run gives, over how long your runs of it take. " + (measured > 0
+            ? $"A dungeon you haven't run counts as {Estimate.Time(unrunAs)}, the average of the ones you have."
+            : $"Until you've run some, each counts as {Estimate.Time(unrunAs)}, so it's the most EXP a run."));
+        if (exp.Exists(x => PathRules.LongCutscenes(x.Duty.Territory)))
+        {
+            if (skipping) Widgets.Muted("SkipCutscene is on, so Castrum Meridianum and The Praetorium go without their long cutscenes. Only your runs with it count for their times.");
+            else Widgets.Faint("Castrum Meridianum and The Praetorium have long cutscenes the game won't let you skip. The SkipCutscene plugin skips them, which makes these two much quicker.");
+        }
+        Widgets.Space(1);
         double most = Math.Max(1, exp.Max(x => x.Total));
         foreach (var x in exp)
         {
@@ -299,7 +321,7 @@ internal sealed class Insights(Configuration cfg, Catalog catalog, LootTables lo
             ImGui.SetCursorScreenPos(new Vector2(end - w, p.Y + (h - line) / 2));
             Widgets.Colored(gives, picked ? Theme.Text : Theme.TextMuted);
             ImGui.SetCursorScreenPos(new Vector2(right - button, p.Y));
-            if (picked) { ImGui.SetCursorScreenPos(new Vector2(right - button, p.Y + (h - line) / 2)); Widgets.Pill(session.Running ? "Running" : "Picked", Theme.Good); Widgets.Tip("Leveling goes by the EXP without bonuses. With them, a lower dungeon can come out a few percent ahead."); }
+            if (picked) { ImGui.SetCursorScreenPos(new Vector2(right - button, p.Y + (h - line) / 2)); Widgets.Pill(session.Running ? "Running" : "Picked", Theme.Good); Widgets.Tip("Leveling goes by EXP an hour, without bonuses. With them, another dungeon can come out a few percent ahead."); }
             else
             {
                 if (Widgets.Button("Run this", ButtonKind.Secondary, button, enabled: !session.Running)) wanted = x.Duty;
@@ -308,14 +330,16 @@ internal sealed class Insights(Configuration cfg, Catalog catalog, LootTables lo
             ImGui.SetCursorScreenPos(p + new Vector2(0, h + Theme.Px(2)));
             ExpBar(x.Parts, most, end - p.X, Theme.Px(7));
             Widgets.Tip(x.Why);
-            if (x.Yours != null || x.Seconds != null)
+            // Every row shows the same number the pick uses, so they can be compared with each other.
+            if (x.Seconds is { } s)
             {
-                var own = new List<string>();
-                if (x.Yours is { } y) own.Add($"{Experience.Short(y)} EXP");
-                if (x.Seconds is { } s) own.Add($"{Estimate.Time(s)} a run");
-                if (x.Yours is { } e && x.Seconds is > 0 and var t) own.Add($"{Experience.Short((long)(e * 3600 / t))} EXP an hour");
-                Widgets.Muted("Your runs: " + string.Join(", ", own));
+                Widgets.Muted($"Your runs: {Estimate.Time(s)} a run, {Experience.Short((long)x.Hour)} EXP an hour");
+                Widgets.Tip("EXP an hour is the game's EXP for the dungeon, without bonuses, over your time, so every dungeon is compared the same way."
+                    + (x.Yours is { } y ? $" With your bonuses, your runs got {Experience.Short(y)} EXP each." : ""));
             }
+            else if (x.Duty.Territory == PathRules.Praetorium && Catalog.PraetoriumFirst(skipping))
+                Widgets.Colored("Picked first: with cutscenes skipped, The Praetorium is the quickest leveling from 50 to 62. After you've run it, your own time decides, like for the others.", Theme.Text, wrap: true);
+            else Widgets.Faint($"Not run yet: counted as {Estimate.Time(x.Counted)} a run, {Experience.Short((long)x.Hour)} EXP an hour");
             Widgets.Space(1);
         }
         Widgets.EndCard();

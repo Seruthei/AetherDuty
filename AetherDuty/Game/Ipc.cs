@@ -42,6 +42,9 @@ internal static class Ipc
         return true;
     });
 
+    /// <summary>The SkipCutscene plugin, which lets Castrum Meridianum and The Praetorium go without their cutscenes.</summary>
+    public static bool SkipsCutscenes => System.Linq.Enumerable.Any(Services.PluginInterface.InstalledPlugins, p => p.IsLoaded && p.InternalName == "SkipCutscene");
+
     // ---------------- BossMod ----------------
 
     public static bool BossModInstalled => Services.PluginInterface.GetIpcSubscriber<string>("BossMod.Presets.GetActive").HasFunction;

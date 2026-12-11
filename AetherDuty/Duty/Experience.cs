@@ -44,11 +44,13 @@ public static class Experience
         return past.Count > 0 && d.Exp > 0 ? past.Average(r => r.Exp - r.BonusExp) / d.Exp : 1;
     }
 
-    /// <summary>The ones worth comparing: those with the most EXP, and the two highest, so it shows why those aren't picked.</summary>
-    public static List<DutyInfo> Compare(IEnumerable<DutyInfo> duties)
+    /// <summary>The ones worth comparing: the picked one, those with the most EXP, and the two highest, so it shows why those aren't picked.</summary>
+    public static List<DutyInfo> Compare(IEnumerable<DutyInfo> duties, DutyInfo? picked = null)
     {
         var all = duties.OrderByDescending(d => d.Exp).ThenByDescending(d => d.Level).ThenBy(d => d.ItemLevel).ToList();
-        return all.Take(4).Concat(all.OrderByDescending(d => d.Level).Take(2)).Distinct().OrderByDescending(d => d.Exp).ThenByDescending(d => d.Level).ThenBy(d => d.ItemLevel).ToList();
+        var shown = all.Take(4).Concat(all.OrderByDescending(d => d.Level).Take(2));
+        if (picked != null && all.Exists(d => d.Id == picked.Id)) shown = shown.Prepend(all.Find(d => d.Id == picked.Id)!);
+        return shown.Distinct().OrderByDescending(d => d.Exp).ThenByDescending(d => d.Level).ThenBy(d => d.ItemLevel).ToList();
     }
 
     /// <summary>"1.60M", "24.5M", "355K", "5.3K".</summary>

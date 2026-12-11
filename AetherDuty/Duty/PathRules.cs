@@ -24,7 +24,10 @@ internal static class PathRules
     private static readonly HashSet<string> KnownWaits = new(StringComparer.OrdinalIgnoreCase)
         { "Combat", "OOC", "IsReady", "Ready", "IsOccupied", "IsOcupied", "ConditionFlag", "Addon" };
 
-    public const uint Sastasha = 1036, Xelphatol = 1113, Praetorium = 1044, MerchantsTale = 1315;
+    public const uint Sastasha = 1036, Xelphatol = 1113, Castrum = 1043, Praetorium = 1044, MerchantsTale = 1315;
+
+    /// <summary>Castrum Meridianum and The Praetorium: the only dungeons whose cutscenes the game won't let you skip.</summary>
+    public static bool LongCutscenes(uint territory) => territory is Castrum or Praetorium;
 
     /// <summary>The ways through The Merchant's Tale that can be chosen, with the boss each ends at.</summary>
     public static readonly (int Path, string Boss)[] VariantPaths =

@@ -627,7 +627,7 @@ public sealed class MainWindow : AppWindow
 
     private void DrawLeveling(float width)
     {
-        var d = session.Running ? session.Current : cfg.LevelTrust ? null : catalog.ForLeveling();
+        var d = session.Running ? session.Current : cfg.LevelTrust ? null : catalog.ForLeveling(session.History.Runs);
         if (d != null) Banner(d, width);
         Numbers(width, $"{session.RunsDone}");
         Widgets.BeginCard(width);
@@ -641,7 +641,7 @@ public sealed class MainWindow : AppWindow
             if (Widgets.Segmented("##what", ref what, ["My job", "My Trust members"], Theme.Px(300))) Set(() => cfg.LevelTrust = what == 1);
         }
         if (cfg.LevelTrust) { TrustLeveling(); Widgets.EndCard(); TrustPlanCard(width); GoalCard(width); return; }
-        Widgets.Muted("Runs the dungeon that gives your current job the most EXP, and moves on to the next one as you level up. It looks again before every run.");
+        Widgets.Muted("Runs the dungeon that levels your current job quickest, the most EXP an hour with your own run times, and moves on as you level up. It looks again before every run.");
         using (ImRaii.Disabled(session.Running))
         {
             int with = cfg.LevelWithTrust ? 1 : 0;
@@ -1026,7 +1026,7 @@ public sealed class MainWindow : AppWindow
     private void DrawLoot(float width)
     {
         if (insights.Finder(width, Farm)) return;
-        var d = cfg.Mode == PlayMode.Leveling ? session.Current ?? (cfg.LevelTrust ? null : catalog.ForLeveling()) : catalog.Selected;
+        var d = cfg.Mode == PlayMode.Leveling ? session.Current ?? (cfg.LevelTrust ? null : catalog.ForLeveling(session.History.Runs)) : catalog.Selected;
         if (cfg.Mode == PlayMode.Playlist)
         {
             var listed = cfg.Playlist.Select(e => catalog.Find(e.Duty)).OfType<DutyInfo>().DistinctBy(x => x.Id).ToList();
