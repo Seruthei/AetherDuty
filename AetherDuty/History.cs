@@ -15,6 +15,11 @@ public sealed record RunRecord(DateTime Time, uint Duty, string Job, int Level, 
     public long Exp { get; init; }
     /// <summary>From the entrance to the end, so its EXP says what a run gives.</summary>
     public bool Whole { get; init; }
+    /// <summary>
+    /// Counted after leaving, so the EXP for finishing is in it. Runs from before 0.9.31 were counted a second after the end,
+    /// which missed it: that's half of what a dungeon gives, so they don't say what a run gives.
+    /// </summary>
+    public bool WithFinish { get; init; }
     /// <summary>How much of the EXP came from which bonus. Null when the game didn't say, and before 0.9.3.</summary>
     public Dictionary<Duty.ExpKind, long>? Bonuses { get; init; }
     [JsonIgnore] public long BonusExp => Bonuses?.Values.Sum() ?? 0;
@@ -45,6 +50,15 @@ public sealed class History
     {
         Runs.Add(r);
         if (Runs.Count > Most) Runs = Runs.Skip(Runs.Count - Most).ToList();
+        Save();
+    }
+
+    /// <summary>For what's only known once you're outside.</summary>
+    public void Replace(RunRecord was, RunRecord now)
+    {
+        int at = Runs.FindLastIndex(r => ReferenceEquals(r, was));
+        if (at < 0) return;
+        Runs[at] = now;
         Save();
     }
 

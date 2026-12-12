@@ -183,13 +183,20 @@ public sealed class ExpMeter
 
     private readonly List<(long Amount, int Percent, List<ExpBonus> Active)> gains = [];
 
+    private int counted;                                                 // how many there were the last time the bonuses were added up
+
     public int Count => gains.Count;
+
+    /// <summary>The bonuses once everything is in. When no more was reported, what came in since is without bonuses.</summary>
+    public Dictionary<ExpKind, long>? After(long earnedThen, Dictionary<ExpKind, long>? then, long earned) =>
+        earned == earnedThen || gains.Count == counted ? then : Bonuses(earned);
     public void Add(long amount, int percent, List<ExpBonus> active) { if (amount > 0) gains.Add((amount, Math.Max(0, percent), active)); }
 
     /// <summary>The bonuses in what was earned, by where they came from, or null when the game reported nothing.</summary>
     /// <param name="earned">What the job's EXP went up by. It also shows whether the reported amounts have the bonuses in them.</param>
     public Dictionary<ExpKind, long>? Bonuses(long earned)
     {
+        counted = gains.Count;
         if (gains.Count == 0 || earned <= 0) return null;
         double with = gains.Sum(g => (double)g.Amount), without = gains.Sum(g => g.Amount * (1 + g.Percent / 100.0));
         bool included = Math.Abs(earned - with) <= Math.Abs(earned - without);

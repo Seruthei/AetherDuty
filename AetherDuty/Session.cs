@@ -118,6 +118,27 @@ public sealed class Session : IDisposable
         catch (Exception ex) { RunLog.Add(ex, "Reading the EXP bonuses failed"); }
     }
 
+    /// <summary>Once you're outside, with everything the run gave in it.</summary>
+    private void CountAgain(DutyInfo d, ExpState before, RunRecord? record)
+    {
+        if (record == null) return;
+        long all = Experience.Gained(before, Experience.Now(), Experience.ToNext);
+        // Nothing when you changed jobs in the meantime: then what was counted at the end stays.
+        if (all >= record.Exp && all > 0)
+        {
+            var bonuses = meter?.After(record.Exp, record.Bonuses, all);
+            if (all > record.Exp) RunLog.Add($"EXP: {all - record.Exp:N0} more came in after the end", LogKind.Detail);
+            LogExp(d, all, bonuses);
+            History.Replace(record, record with { Exp = all, Bonuses = bonuses, WithFinish = true });
+        }
+        meter = null;
+    }
+
+    private void LogExp(DutyInfo d, long earned, Dictionary<ExpKind, long>? bonuses)
+    {
+        if (earned > 0) RunLog.Add($"EXP: {earned:N0}, {bonuses?.Values.Sum() ?? 0:N0} of it from bonuses in {meter?.Count ?? 0} messages ({string.Join(", ", bonuses?.Select(b => $"{b.Key} {b.Value:N0}") ?? [])}). The game's data says {d.Exp:N0}. Marks: {ExpBonuses.Marks()}", LogKind.Detail);
+    }
+
     // ---------------- people ----------------
 
     private bool Unattended => Running && !Paused && !Testing && !OnBreak;
@@ -913,6 +934,7 @@ public sealed class Session : IDisposable
         }
         finally
         {
+            meter = null;                                                // stopped on the way out
             Connection.Stop();                                           // logging out at the end is on purpose
             Close(preset, end, failed);
             protection.Rest();
@@ -1060,13 +1082,14 @@ public sealed class Session : IDisposable
         meter = new ExpMeter();
         var runner = Walker(route, mode);
         string result = "Stopped";
+        RunRecord? record = null;
         bool lost = false;                                               // the game logged out: not the route's fault
         TimeSpan Took() => TimeSpan.FromMilliseconds(Pause.Now - began);
         try
         {
             await runner.Run(inside, ct);
             result = "";
-            await Wait.Ms(1000, ct);                                         // the EXP for finishing comes a moment later
+            await Wait.Ms(1000, ct);
         }
         catch (RunStopped ex) when (failures < cfg.RetryRuns)
         {
@@ -1084,11 +1107,11 @@ public sealed class Session : IDisposable
         {
             long earned = Experience.Gained(expBefore, Experience.Now(), Experience.ToNext);
             var bonuses = meter?.Bonuses(earned);
-            if (earned > 0) RunLog.Add($"EXP: {earned:N0}, {bonuses?.Values.Sum() ?? 0:N0} of it from bonuses in {meter?.Count ?? 0} messages ({string.Join(", ", bonuses?.Select(b => $"{b.Key} {b.Value:N0}") ?? [])}). The game's data says {d.Exp:N0}. Marks: {ExpBonuses.Marks()}", LogKind.Detail);
-            meter = null;
+            // The EXP for finishing can come later than this, so a finished run is counted again once you're outside.
+            if (result.Length > 0) { LogExp(d, earned, bonuses); meter = null; }
             if (runner.Deaths > 0) RunLogs.Trouble($"Died {runner.Deaths} time{(runner.Deaths == 1 ? "" : "s")}");
             RunLogs.Ended(result.Length == 0 ? "Finished" : result);
-            History.Add(new RunRecord(DateTime.Now, d.Id, Services.PlayerState.ClassJob.ValueNullable?.Abbreviation.ExtractText() ?? "", Services.PlayerState.Level,
+            History.Add(record = new RunRecord(DateTime.Now, d.Id, Services.PlayerState.ClassJob.ValueNullable?.Abbreviation.ExtractText() ?? "", Services.PlayerState.Level,
                 Took().TotalSeconds, runner.Deaths, result)
                 { Exp = earned, Whole = !inside && result.Length == 0, Bonuses = bonuses, Skipped = Game.Ipc.SkipsCutscenes });
             deaths += runner.Deaths;
@@ -1130,6 +1153,8 @@ public sealed class Session : IDisposable
         }
         await Entrance.Leave(ct);
         await Wait.Ms(1500, ct);
+        await Wait.For(() => GameUi.Ready, 30_000, ct);
+        CountAgain(d, expBefore, record);
         Goals.Tick(force: true);
         return true;
     }

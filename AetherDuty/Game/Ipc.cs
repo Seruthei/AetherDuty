@@ -28,6 +28,8 @@ internal static class Ipc
     public static bool NavInstalled => Services.PluginInterface.GetIpcSubscriber<bool>("vnavmesh.Nav.IsReady").HasFunction;
     public static bool NavReady => Ask("vnavmesh.Nav.IsReady");
     public static bool Moving => Ask("vnavmesh.Path.IsRunning") || Ask("vnavmesh.SimpleMove.PathfindInProgress");
+    /// <summary>On a path, not still working one out.</summary>
+    public static bool OnPath => Ask("vnavmesh.Path.IsRunning");
     /// <summary>Makes vnavmesh work out the current map again, in case its saved copy is wrong.</summary>
     public static bool RebuildMap() => Ask("vnavmesh.Nav.Rebuild");
     public static void StopMoving() => Do("vnavmesh.Path.Stop");

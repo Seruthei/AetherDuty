@@ -16,7 +16,7 @@ namespace AetherDuty.Duty;
 /// <param name="hold">Pauses the run with a reason, so you can sort it out and resume.</param>
 internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode mode, Func<bool> completed, Action<string> status, Action<string> hold)
 {
-    private const int NudgeMs = 8000;
+    private const int NudgeMs = 8000, StillMs = 1800;
     private readonly HashSet<ulong> opened = [];
     private readonly PathFile path = route.File;
     private bool stopForCombat = true;
@@ -280,6 +280,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         var since = Pause.Now;
         int nudges = 0, moved = 0;
         var whereabouts = new Whereabouts();
+        var (stoodAt, stoodSince, pokes) = (GameUi.Position, Pause.Now, 0);
         while (true)
         {
             if (Finished || GameUi.Dead) { Ipc.StopMoving(); return false; }
@@ -322,6 +323,19 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
                 continue;
             }
             if (WaysideCoffers && !GameUi.InCombat && NearbyCoffer(cfg.CofferRange) is { } c) { await Open(c, ct); since = Pause.Now; continue; }
+
+            // On a path but standing still: a wind current can set you down where a path worked out in the air doesn't lead on.
+            // Worth a new one long before the wait below is over, and a hop when that didn't do it. Three times in one spot.
+            if (!GameUi.Ready) stoodSince = Pause.Now;
+            else if (Vector3.Distance(GameUi.Position, stoodAt) > 2) (stoodAt, stoodSince, pokes) = (GameUi.Position, Pause.Now, 0);
+            else if (board == null && pokes < 3 && Pause.Now - stoodSince > StillMs * (pokes + 1) && Ipc.OnPath)
+            {
+                if (pokes++ == 0) RunLog.Add($"Standing still on step {Index + 1} at {GameUi.Position}, {d:0} yalms left, finding a new path", LogKind.Detail);
+                Ipc.StopMoving();
+                if (line) Ipc.LineTo(to); else if (Ipc.NavReady) Ipc.PathTo(to);
+                await Wait.Ms(300, ct);
+                if (pokes > 1 && !GameUi.InCombat) GameUi.UseGeneralAction(2);
+            }
 
             if (d < best - 0.5f) (best, since, nudges) = (d, Pause.Now, 0);
             if (!GameUi.Ready) since = Pause.Now;

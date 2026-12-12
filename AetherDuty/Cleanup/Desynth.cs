@@ -51,6 +51,7 @@ internal static class Desynth
         bool Fits(uint id) => CanDesynth(id) && Wanted(cfg, id) &&
             (cfg.DesynthOnlyForExp ? GivesExp(id, cfg.DesynthExpRange) : !(cfg.TurnIn && Protection.CanTurnIn(id)));
         var skipped = new System.Collections.Generic.HashSet<(InventoryType, int)>();
+        var again = new System.Collections.Generic.HashSet<(InventoryType, int)>();
         while (true)
         {
             await Wait.Must(() => GameUi.Ready && !GameUi.InCombat, 60_000, "Couldn't start desynthesis", ct);
@@ -81,7 +82,9 @@ internal static class Desynth
                 DesynthLog.Add(new Desynthesis(DateTime.Now, next.ItemId, job?.Abbreviation.ExtractText() ?? "", gain, got));
                 RunLog.Add($"Desynthesized {Inventory.Name(next.ItemId)}: {DesynthLog.Describe(got)}" + (gain > 0 ? $", +{gain:0.##} skill" : ""), LogKind.Detail);
             }
-            else skipped.Add((next.Bag, next.Slot));                     // didn't work; don't try it forever
+            // Didn't work. The window can open too late for the click, so once more, but not forever.
+            else if (!again.Add((next.Bag, next.Slot))) skipped.Add((next.Bag, next.Slot));
+            else { RunLog.Add($"{Inventory.Name(next.ItemId)} wasn't desynthesized, trying once more", LogKind.Detail); GameUi.Close("SalvageDialog"); }
             GameUi.Close("SalvageResult");
             await Wait.Ms(600, ct);
         }

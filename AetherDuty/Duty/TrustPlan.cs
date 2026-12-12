@@ -137,7 +137,7 @@ internal static class TrustPlan
             }).Where(s => s.Length > 0)));
             int[] levels = jobs.Select(j => j == 0 ? 0 : JobPlan.Level(j)).ToArray();
             long[] jobExp = jobs.Select(j => j == 0 ? 0 : JobPlan.ExpInto(j)).ToArray();
-            // What your job gets from a run, without bonuses: the game's figure, so the projection is on the safe side.
+            // What your job gets from a run, without bonuses, so the projection is on the safe side.
             var runExp = dungeons.ToDictionary(d => d.Id, d => (long)d.Exp);
             double between = Between + cfg.WaitBetween;
             var toNext = ToNext(members);
