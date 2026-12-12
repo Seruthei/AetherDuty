@@ -16,7 +16,7 @@ namespace AetherDuty.Duty;
 /// <param name="hold">Pauses the run with a reason, so you can sort it out and resume.</param>
 internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode mode, Func<bool> completed, Action<string> status, Action<string> hold)
 {
-    private const int NudgeMs = 8000, StillMs = 1800;
+    private const int NudgeMs = 8000, StillMs = 1800, LandedMs = 400;
     private readonly HashSet<ulong> opened = [];
     private readonly PathFile path = route.File;
     private bool stopForCombat = true;
@@ -337,6 +337,14 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
                 if (pokes > 1 && !GameUi.InCombat) GameUi.UseGeneralAction(2);
             }
 
+            // Walked off a ledge on purpose: the step is up there, and you've landed right under it.
+            if (line && board == null && GameUi.Ready && Pause.Now - stoodSince > LandedMs && Dropped(path.Steps, Index, GameUi.Position, 3, 3, Skip))
+            {
+                RunLog.Add($"Dropped down from step {Index + 1} to {GameUi.Position}", LogKind.Detail);
+                await DropPath(ct);
+                return true;
+            }
+
             if (d < best - 0.5f) (best, since, nudges) = (d, Pause.Now, 0);
             if (!GameUi.Ready) since = Pause.Now;
             else if (Pause.Now - since > NudgeMs * (nudges + 1))
@@ -357,6 +365,13 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
                     await DropPath(ct);
                     CarryOnAt(past);
                     return false;
+                }
+                // Landed a bit to the side of where it walks off.
+                if (nudges == 0 && board == null && step?.Name == "MoveTo" && Dropped(path.Steps, Index, GameUi.Position, 15, 10, Skip))
+                {
+                    RunLog.Add($"Below step {Index + 1} at {GameUi.Position}, on the level where the route goes on");
+                    await DropPath(ct);
+                    return true;
                 }
                 // Not getting closer: hop and find a new way, then have the map worked out again, then ask for help.
                 nudges++;
@@ -494,6 +509,21 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         if (Math.Abs(steps[at].Position.Y - me.Y) <= 10) return -1;
         int on = Ahead(steps, at, me, skip, again);
         return on > at ? on : -1;
+    }
+
+    /// <summary>
+    /// For a step at the edge of a drop: whether you're down where it leads, right under it and nearer the height of the first step
+    /// after it than its own.
+    /// </summary>
+    /// <param name="aside">How far to the side of it you can be.</param>
+    /// <param name="below">How far below it you have to be at least.</param>
+    public static bool Dropped(List<PathStep> steps, int at, Vector3 me, float aside, float below, Func<PathStep, bool> skip)
+    {
+        if (at < 0 || at >= steps.Count || !steps[at].HasPosition) return false;
+        var s = steps[at].Position;
+        if (s.Y - me.Y < below || Vector2.Distance(new(s.X, s.Z), new(me.X, me.Z)) > aside) return false;
+        int next = Enumerable.Range(at + 1, steps.Count - at - 1).FirstOrDefault(k => steps[k].HasPosition && !skip(steps[k]), -1);
+        return next >= 0 && Math.Abs(steps[next].Position.Y - me.Y) < s.Y - me.Y;
     }
 
     /// <summary>The step after this one that you're closest to, with only walking in between; or this one, or a choice the route makes.</summary>
