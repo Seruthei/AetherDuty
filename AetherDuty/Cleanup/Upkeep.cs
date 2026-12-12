@@ -52,11 +52,40 @@ internal static class Upkeep
         {
             if (Minutes(BoostStatus(b.Id)) >= 5) continue;               // only one medicine works at a time
             status($"Using {b.Name}");
-            await Wait.For(() => GameUi.Ready, 5000, ct);
-            UseItem(b.Id);
-            if (!await Wait.For(() => Minutes(BoostStatus(b.Id)) >= 5, 6000, ct)) RunLog.Add($"Couldn't use {b.Name}", LogKind.Warning);
+            await Boost(b.Id, b.Name, ct);
             await Wait.For(() => GameUi.Ready, 5000, ct);
         }
+    }
+
+    /// <summary>Up to three tries, since the game can refuse for a moment, as right after changing gear. Never a second one once one is used up.</summary>
+    private static async Task Boost(uint id, string name, CancellationToken ct)
+    {
+        int Left() => Boosts().FirstOrDefault(b => b.Id == id).Count;
+        int had = Left();
+        string why = "";
+        for (int i = 0; i < 3; i++)
+        {
+            if (i > 0) await Wait.Ms(1500, ct);
+            await Wait.For(() => GameUi.Ready, 5000, ct);
+            // One used late, after the last try stopped waiting for it.
+            if (Minutes(BoostStatus(id)) >= 5) return;
+            if (Left() < had) break;
+            why = Refusal(id);
+            UseItem(id);
+            // Refused: no use waiting long for it.
+            if (await Wait.For(() => Minutes(BoostStatus(id)) >= 5, why.Length > 0 ? 1500 : 6000, ct)) return;
+        }
+        RunLog.Add(Left() < had ? $"Used {name}, but its effect didn't show up"
+            : $"Couldn't use {name}: {(why.Length > 0 ? why : "the game gave no reason")}", LogKind.Warning);
+    }
+
+    /// <summary>Why the game won't let you use an item right now, in its own words. Empty when it would.</summary>
+    private static unsafe string Refusal(uint id)
+    {
+        uint message = ActionManager.Instance()->GetActionStatus(ActionType.Item, id);
+        if (message == 0) return "";
+        string text = Services.Data.GetExcelSheet<LogMessage>().GetRowOrDefault(message)?.Text.ExtractText() ?? "";
+        return text.Length > 0 ? $"{text} ({message})" : $"the game's reason {message}";
     }
 
     /// <summary>Why the chosen upkeep can't work, or null.</summary>

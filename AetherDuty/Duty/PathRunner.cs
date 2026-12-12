@@ -335,6 +335,15 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
                     CarryOnAt(gone);
                     return false;
                 }
+                // Carried up or knocked down past the step, by a wind current or a fight: you can't walk back to it, and a later step
+                // is right here.
+                if (nudges == 0 && board == null && PastStep(path.Steps, Index, GameUi.Position, Skip, PathRules.Again) is var past and >= 0)
+                {
+                    RunLog.Add($"Already past step {Index + 1}, at {GameUi.Position}: it's {Math.Abs(GameUi.Position.Y - to.Y):0} yalms above or below you");
+                    await DropPath(ct);
+                    CarryOnAt(past);
+                    return false;
+                }
                 // Not getting closer: hop and find a new way, then have the map worked out again, then ask for help.
                 nudges++;
                 RunLog.Add($"Not getting closer on step {Index + 1}, {d:0} yalms left (try {nudges})", LogKind.Warning);
@@ -458,6 +467,25 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
                 }
                 break;
             }
+        return Ahead(steps, at, me, skip, again);
+    }
+
+    /// <summary>
+    /// For a walk that isn't getting closer: the later step to go on with when you're on another level from the step, more than 10
+    /// yalms up or down, and closest to a step after it with only walking in between. Otherwise -1.
+    /// </summary>
+    public static int PastStep(List<PathStep> steps, int at, Vector3 me, Func<PathStep, bool> skip, Func<PathStep, bool> again)
+    {
+        if (at < 0 || at >= steps.Count || steps[at].Name is not ("MoveTo" or "Jump" or "AutoMoveFor") || !steps[at].HasPosition) return -1;
+        if (Math.Abs(steps[at].Position.Y - me.Y) <= 10) return -1;
+        int on = Ahead(steps, at, me, skip, again);
+        return on > at ? on : -1;
+    }
+
+    /// <summary>The step after this one that you're closest to, with only walking in between; or this one, or a choice the route makes.</summary>
+    private static int Ahead(List<PathStep> steps, int at, Vector3 me, Func<PathStep, bool> skip, Func<PathStep, bool> again)
+    {
+        float Far(int i) => Vector3.Distance(steps[i].Position, me);
         int to = at, choice = -1;
         for (int i = at, seen = 0; i < steps.Count && seen < 6; i++)
         {
