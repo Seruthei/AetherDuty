@@ -279,6 +279,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         float best = float.MaxValue, before = float.MaxValue;
         var since = Pause.Now;
         int nudges = 0, moved = 0;
+        bool aloft = false;
         var whereabouts = new Whereabouts();
         var (stoodAt, stoodSince, pokes) = (GameUi.Position, Pause.Now, 0);
         while (true)
@@ -309,6 +310,26 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
                 // Loading starts the wait for getting closer over, so going back and forth has its own limit.
                 if (++moved >= MovedLimit) { await Stuck($"moved {moved} times on step {Index + 1} without reaching it", ct); return false; }
                 continue;
+            }
+
+            // Carried by a wind current, or falling: the path from up here would lead back to where you were, over the edge.
+            if (!line && board == null && !(GameUi.InCombat && stopForCombat) && air.Look(Pause.Now, GameUi.Position))
+            {
+                if (!aloft)
+                {
+                    aloft = true;
+                    RunLog.Add($"In the air on step {Index + 1} at {GameUi.Position}, waiting to land", LogKind.Detail);
+                    await DropPath(ct);
+                }
+                await Wait.Ticks(2, ct);
+                (since, best, nudges) = (Pause.Now, float.MaxValue, 0);
+                (stoodAt, stoodSince, pokes) = (GameUi.Position, Pause.Now, 0);
+                continue;
+            }
+            if (aloft)
+            {
+                aloft = false;
+                RunLog.Add($"Landed at {GameUi.Position}", LogKind.Detail);
             }
 
             if (GameUi.InCombat && stopForCombat)
@@ -409,6 +430,8 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
             await Wait.Ticks(2, ct);
         }
     }
+
+    private readonly Airborne air = new();
 
     private const int MovedLimit = 4;
 
@@ -821,6 +844,8 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
             case "isready" or "ready":
                 await Wait.For(() => !GameUi.Ready, 500, ct);
                 await Wait.For(() => { GameUi.ClickTalk(); return GameUi.Ready || GameUi.Dead || Finished; }, 300_000, ct);
+                // Routes wait like this at wind currents and drops too, and you can be up in the air without the game calling you busy.
+                if (board == null) await Wait.For(() => !air.Look(Pause.Now, GameUi.Position) && air.Sure || GameUi.InCombat || GameUi.Dead || Finished, 20_000, ct);
                 break;
             case "isoccupied" or "isocupied": await Wait.For(() => GameUi.Occupied, 30_000, ct); break;
             case "conditionflag" when a.Length >= 3 && Enum.TryParse<ConditionFlag>(a[1], out var f):
