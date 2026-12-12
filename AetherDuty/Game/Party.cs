@@ -31,6 +31,14 @@ internal static unsafe class Party
         return true;
     }
 
+    /// <summary>Someone you came with, a Duty Support member too, is alive, close by and in a fight.</summary>
+    public static bool Fighting(float yalms) => System.Linq.Enumerable.Any(Services.ObjectTable, o =>
+        o is Dalamud.Game.ClientState.Objects.Types.IBattleChara { CurrentHp: > 0 } c
+        && c.StatusFlags.HasFlag(Dalamud.Game.ClientState.Objects.Enums.StatusFlags.InCombat)
+        && (c.StatusFlags.HasFlag(Dalamud.Game.ClientState.Objects.Enums.StatusFlags.PartyMember)
+            || c is Dalamud.Game.ClientState.Objects.Types.IBattleNpc { BattleNpcKind: Dalamud.Game.ClientState.Objects.Enums.BattleNpcSubKind.NpcPartyMember })
+        && System.Numerics.Vector3.Distance(c.Position, GameUi.Position) <= yalms);
+
     /// <summary>Only the leader can register for a duty. Alone, that's you.</summary>
     public static bool Leading
     {

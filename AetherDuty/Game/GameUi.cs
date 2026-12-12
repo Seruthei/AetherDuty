@@ -32,6 +32,29 @@ internal static unsafe class GameUi
         Services.Condition[ConditionFlag.OccupiedInCutSceneEvent] || Services.Condition[ConditionFlag.WatchingCutscene] ||
         Services.Condition[ConditionFlag.WatchingCutscene78] || Services.Condition[ConditionFlag.Casting];
 
+    private const uint InEvent = 1268;
+
+    /// <summary>The game is carrying you somewhere, as with a wind current or a jump pad. It doesn't count as busy for anything else.</summary>
+    public static bool Launched => Services.Condition[ConditionFlag.Jumping61]
+        || Services.Condition[ConditionFlag.SufferingStatusAffliction63] && Services.ObjectTable.LocalPlayer?.StatusList.Any(s => s.StatusId == InEvent) == true;
+
+    /// <summary>Using something worked, though it may still be there: you're carrying it, riding, or being taken somewhere.</summary>
+    public static bool TakenAlong => Launched || Services.Condition[ConditionFlag.CarryingItem] || Services.Condition[ConditionFlag.CarryingObject]
+        || Services.Condition[ConditionFlag.Mounted] || Services.Condition[ConditionFlag.RidingPillion] || Services.Condition[ConditionFlag.BeingMoved];
+
+    /// <summary>
+    /// The game counts the time since your last input, shows you as away after a while and can log you out. Walking by plugin
+    /// isn't input, so this starts the count over.
+    /// </summary>
+    public static void StayAwake()
+    {
+        var timers = FFXIVClientStructs.FFXIV.Client.UI.UIModule.Instance()->GetInputTimerModule();
+        if (timers == null) return;
+        timers->AfkTimer = 0;
+        timers->ContentInputTimer = 0;
+        timers->InputTimer = 0;
+    }
+
     /// <summary>Logged in, loaded, alive and free to act.</summary>
     public static bool Ready => Services.ObjectTable.LocalPlayer != null && !Loading && !Occupied && !Dead;
 

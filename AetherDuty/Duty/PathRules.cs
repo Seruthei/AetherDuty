@@ -19,6 +19,7 @@ internal static class PathRules
         "MoveTo", "Wait", "WaitFor", "StopForCombat", "Boss", "TreasureCoffer", "Interactable", "Rotation", "BossMod", "ModifyIndex",
         "KillInRange", "ConditionAction", "ChatCommand", "SelectString", "SelectYesno", "ForceAttack", "Target", "AutoMoveFor", "Jump",
         "SelectJournalResult", "Action", "BLULoad", "VariantVote", "DisableBMModule",
+        "PausePandora",                                                   // does nothing in AutoDuty either
     };
 
     private static readonly HashSet<string> KnownWaits = new(StringComparer.OrdinalIgnoreCase)

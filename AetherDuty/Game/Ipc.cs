@@ -44,6 +44,10 @@ internal static class Ipc
         return true;
     });
 
+    /// <summary>The nearest place that can be walked to, for a point that may be in the air or off the map. Null when there's none.</summary>
+    public static Vector3? FloorNear(Vector3 at) =>
+        Try("vnavmesh floor", () => Services.PluginInterface.GetIpcSubscriber<Vector3, bool, float, Vector3?>("vnavmesh.Query.Mesh.PointOnFloor").InvokeFunc(at, false, 5f));
+
     /// <summary>The SkipCutscene plugin, which lets Castrum Meridianum and The Praetorium go without their cutscenes.</summary>
     public static bool SkipsCutscenes => System.Linq.Enumerable.Any(Services.PluginInterface.InstalledPlugins, p => p.IsLoaded && p.InternalName == "SkipCutscene");
 

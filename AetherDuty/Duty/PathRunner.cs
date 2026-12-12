@@ -212,6 +212,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
     {
         if (Pause.On || Environment.TickCount64 < nextSteer || GameUi.Dead || GameUi.Loading) return;
         nextSteer = Environment.TickCount64 + 200;
+        GameUi.StayAwake();
         bool attack = attacking && !cfg.OthersAttack;
         string? want;
         if (InArmor)
@@ -246,7 +247,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
                 if (hiding) GameUi.CancelCast();
                 hiding = false;
             }
-            bool move = ((GameUi.InCombat && stopForCombat) || engaging) && !Ipc.Moving;
+            bool move = ((Fighting && stopForCombat) || engaging) && !Ipc.Moving;
             want = !bossMod || returning ? null : move ? (attack ? Presets.Full : Presets.Movement) : attack ? Presets.Attack : null;
         }
         var now = Ipc.ActivePreset();
@@ -279,7 +280,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         float best = float.MaxValue, before = float.MaxValue;
         var since = Pause.Now;
         int nudges = 0, moved = 0;
-        bool aloft = false;
+        var (aloft, aloftSince, aloftFrom) = (false, 0L, Vector3.Zero);
         var whereabouts = new Whereabouts();
         var (stoodAt, stoodSince, pokes) = (GameUi.Position, Pause.Now, 0);
         while (true)
@@ -313,12 +314,14 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
             }
 
             // Carried by a wind current, or falling: the path from up here would lead back to where you were, over the edge.
-            if (!line && board == null && !(GameUi.InCombat && stopForCombat) && air.Look(Pause.Now, GameUi.Position))
+            // A straight walk off a ledge keeps going while it falls, so that only counts when the game says you're carried.
+            bool flying = air.Look(Pause.Now, GameUi.Position), launched = GameUi.Launched;
+            if (board == null && !(GameUi.InCombat && stopForCombat) && (launched || flying && !line) && (!aloft || Pause.Now - aloftSince < AloftLimit))
             {
                 if (!aloft)
                 {
-                    aloft = true;
-                    RunLog.Add($"In the air on step {Index + 1} at {GameUi.Position}, waiting to land", LogKind.Detail);
+                    (aloft, aloftSince, aloftFrom) = (true, Pause.Now, stoodAt);
+                    RunLog.Add($"In the air on step {Index + 1} at {GameUi.Position}{(launched ? ", carried by the game" : "")}, waiting to land", LogKind.Detail);
                     await DropPath(ct);
                 }
                 await Wait.Ticks(2, ct);
@@ -326,19 +329,23 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
                 (stoodAt, stoodSince, pokes) = (GameUi.Position, Pause.Now, 0);
                 continue;
             }
-            if (aloft)
+            if (aloft && !launched)
             {
                 aloft = false;
-                RunLog.Add($"Landed at {GameUi.Position}", LogKind.Detail);
+                // Taken along before you were quite where the step is: on the other side there's nothing left to walk back to.
+                int on = AfterFlight(path.Steps, Index, aloftFrom, GameUi.Position, Skip, PathRules.Again);
+                RunLog.Add($"Landed at {GameUi.Position}{(on != Index ? $", going on with step {on + 1}" : "")}", LogKind.Detail);
+                if (on != Index) { await DropPath(ct); CarryOnAt(on); return false; }
             }
 
-            if (GameUi.InCombat && stopForCombat)
+            if (Fighting && stopForCombat)
             {
                 // The fight has its own movement; carry on from wherever it ends.
-                Ipc.StopMoving();
-                if (stopAtBoss && d < 40) return true;
+                if (!reaching) Ipc.StopMoving();
+                if (stopAtBoss && d < 40 && GameUi.InCombat) { StopReaching(); return true; }
                 await CheckFight(ct);
-                await Wait.For(() => !GameUi.InCombat || GameUi.Dead || Finished, 1000, ct);
+                await Wait.For(() => !Fighting || GameUi.Dead || Finished, 1000, ct);
+                if (!Fighting) StopReaching();
                 since = Pause.Now;
                 best = float.MaxValue;
                 continue;
@@ -431,7 +438,12 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         }
     }
 
+    private const int AloftLimit = 30_000;
     private readonly Airborne air = new();
+
+    /// <summary>Until you're back on the ground, if you aren't.</summary>
+    private Task Land(CancellationToken ct) =>
+        Wait.For(() => !air.Look(Pause.Now, GameUi.Position) && air.Sure && !GameUi.Launched || GameUi.InCombat || GameUi.Dead || Finished, AloftLimit, ct);
 
     private const int MovedLimit = 4;
 
@@ -521,6 +533,13 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
             }
         return Ahead(steps, at, me, skip, again);
     }
+
+    /// <summary>
+    /// The step to go on with after being carried through the air or falling: as with being moved, unless you came down about where
+    /// you started, as after a hop.
+    /// </summary>
+    public static int AfterFlight(List<PathStep> steps, int at, Vector3 from, Vector3 me, Func<PathStep, bool> skip, Func<PathStep, bool> again) =>
+        Vector3.Distance(from, me) > 12 ? AfterJump(steps, at, from, me, skip, again) : at;
 
     /// <summary>
     /// For a walk that isn't getting closer: the later step to go on with when you're on another level from the step, more than 10
@@ -812,11 +831,71 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
     private async Task OutOfCombat(CancellationToken ct)
     {
         var end = Pause.Now + 600_000;
-        while (GameUi.InCombat && !GameUi.Dead && !Finished && Pause.Now < end)
+        while (Fighting && !GameUi.Dead && !Finished && Pause.Now < end)
         {
             await CheckFight(ct);
             await Wait.Ticks(3, ct);
         }
+        StopReaching();
+    }
+
+    private const float PartyNear = 50, Reachable = 25;
+    private const int FarMs = 3000;
+    private long partyChecked, farSince = -1, nextReach;
+    private bool partyFights, reaching;
+
+    /// <summary>You're in a fight, or someone you came with is, close enough to matter.</summary>
+    private bool Fighting
+    {
+        get
+        {
+            if (GameUi.InCombat) return true;
+            if (board != null) return false;
+            if (Pause.Now - partyChecked < 500) return partyFights;
+            partyChecked = Pause.Now;
+            return partyFights = Party.Fighting(PartyNear);
+        }
+    }
+
+    private static bool IsBoss(IBattleNpc n) =>
+        Services.Data.GetExcelSheet<Lumina.Excel.Sheets.BNpcBase>().GetRowOrDefault(n.BaseId)?.Rank is 1 or 2 or 6 || Ipc.KnowsBoss(n.BaseId);
+
+    /// <summary>Whether to go to the enemies: there are some, none is a boss, and every one is far off or can't be targeted.</summary>
+    public static bool OutOfReach(IReadOnlyList<(float Yalms, bool Targetable, bool Boss)> foes) =>
+        foes.Count > 0 && foes.All(f => !f.Boss && (f.Yalms > Reachable || !f.Targetable));
+
+    /// <summary>
+    /// In a fight with nothing in reach: the enemies ran off, or are somewhere they can't be targeted from here. BossMod waits
+    /// for a target, so walk to them. Not at a boss, which leaves and comes back as part of its fight.
+    /// </summary>
+    private void Reach()
+    {
+        if (Pause.Now < nextReach) return;
+        nextReach = Pause.Now + 500;
+        var me = GameUi.Position;
+        var foes = Services.ObjectTable.OfType<IBattleNpc>()
+            .Where(n => !n.IsDead && n.BattleNpcKind == BattleNpcSubKind.Combatant && n.StatusFlags.HasFlag(StatusFlags.InCombat) && n.StatusFlags.HasFlag(StatusFlags.Hostile))
+            .OrderBy(n => Vector3.Distance(n.Position, me)).ToList();
+        bool far = !holding && Index < path.Steps.Count && path.Steps[Index].Name != "Boss"
+            && OutOfReach(foes.ConvertAll(n => (Vector3.Distance(n.Position, me), n.IsTargetable, IsBoss(n))));
+        if (!far) { farSince = -1; StopReaching(); return; }
+        if (farSince < 0) farSince = Pause.Now;
+        if (Pause.Now - farSince < FarMs || Ipc.Moving || !Ipc.NavReady) return;
+        foreach (var n in foes)
+        {
+            if (Ipc.FloorNear(n.Position) is not { } to) continue;
+            if (!reaching) RunLog.Add($"Nothing to fight in reach on step {Index + 1}, going to {n.Name.TextValue} {Vector3.Distance(n.Position, me):0} yalms away", LogKind.Detail);
+            reaching = true;
+            Ipc.PathTo(to);
+            return;
+        }
+    }
+
+    private void StopReaching()
+    {
+        if (!reaching) return;
+        reaching = false;
+        Ipc.StopMoving();
     }
 
     private readonly FightWatch fight = new();
@@ -824,6 +903,7 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
     private async Task CheckFight(CancellationToken ct)
     {
         if (board != null || Services.Condition[ConditionFlag.OccupiedInCutSceneEvent] || Services.Condition[ConditionFlag.WatchingCutscene]) { fight.Reset(); return; }
+        if (stopForCombat) Reach();
         if (!fight.Stuck(Pause.Now, Enemies(GameUi.Position, 60).Sum(e => (long)((IBattleNpc)e).CurrentHp))) return;
         fight.Reset();
         await GiveUp("this fight isn't getting anywhere: no enemy has lost HP for 3 minutes", ct);
@@ -842,10 +922,10 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
                 break;
             case "ooc": await Wait.For(() => GameUi.InCombat, 500, ct); await OutOfCombat(ct); break;
             case "isready" or "ready":
-                await Wait.For(() => !GameUi.Ready, 500, ct);
+                await Wait.For(() => !GameUi.Ready || GameUi.Launched, 500, ct);
                 await Wait.For(() => { GameUi.ClickTalk(); return GameUi.Ready || GameUi.Dead || Finished; }, 300_000, ct);
                 // Routes wait like this at wind currents and drops too, and you can be up in the air without the game calling you busy.
-                if (board == null) await Wait.For(() => !air.Look(Pause.Now, GameUi.Position) && air.Sure || GameUi.InCombat || GameUi.Dead || Finished, 20_000, ct);
+                if (board == null) await Land(ct);
                 break;
             case "isoccupied" or "isocupied": await Wait.For(() => GameUi.Occupied, 30_000, ct); break;
             case "conditionflag" when a.Length >= 3 && Enum.TryParse<ConditionFlag>(a[1], out var f):
@@ -932,6 +1012,8 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
             if (GameUi.Dead) return false;
             // It took you somewhere else, like a terminal that takes you up. Walking back to it would undo that.
             if (usedAt is { } u && GameUi.Ready && Vector3.Distance(GameUi.Position, u) > 15) return true;
+            // Picked up, mounted or carried off: it worked, and using it again could undo that.
+            if (usedAt != null && GameUi.TakenAlong) return true;
             if (GameUi.YesNo(true) || GameUi.ClickTalk()) { await Wait.Ms(500, ct); continue; }
             var o = GameUi.Find(id);
             if (o is not { IsTargetable: true } || GameUi.Loading) return true;
@@ -946,16 +1028,18 @@ internal sealed class PathRunner(Configuration cfg, RouteOption route, EntryMode
         return true;
     }
 
-    private static async Task Forward(int ms, bool jump, CancellationToken ct)
+    private async Task Forward(int ms, bool jump, CancellationToken ct)
     {
         Chat.ExecuteCommand("/automove on");
         try
         {
             var whereabouts = new Whereabouts();
-            await Wait.For(() => GameUi.Loading || GameUi.Dead || whereabouts.Jumped() != null, Math.Clamp(ms, 0, 60_000), ct);
+            await Wait.For(() => GameUi.Loading || GameUi.Dead || GameUi.Launched || whereabouts.Jumped() != null, Math.Clamp(ms, 0, 60_000), ct);
             if (jump) { GameUi.UseGeneralAction(2); await Wait.Ms(150, ct); }
         }
         finally { Chat.ExecuteCommand("/automove off"); }
+        // Running on after landing could take you over the edge on the other side.
+        if (GameUi.Launched) await Land(ct);
     }
 
     // ---------------- coffers ----------------
