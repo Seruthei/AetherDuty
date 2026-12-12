@@ -93,6 +93,19 @@ public sealed class MainWindow : AppWindow
 
     protected override void DrawActions()
     {
+        // Only there when food or a potion is running out. First, so it never moves the buttons after it.
+        if (!recorder.On && Cleanup.Upkeep.Low(cfg) is { Count: > 0 } low)
+        {
+            // In a narrow window the status line needs the room more.
+            bool narrow = ImGui.GetWindowWidth() < Theme.Px(900);
+            if (Widgets.HeaderNotice("##supplies", FontAwesomeIcon.Flask, narrow ? "" : Widgets.Fit(Cleanup.Upkeep.LowText(low), Theme.Px(220)), Theme.Amber,
+                                     string.Join("\n", low.Select(Cleanup.Upkeep.LowText)) + "\nClick to change what's used, under Between runs."))
+            {
+                SetMinimized(false);
+                page = Page.Cleanup;
+            }
+            ImGui.SameLine();
+        }
         // Always in the same place, and colored when something just went wrong.
         if (Widgets.IconButton("##report", FontAwesomeIcon.Bug, "Report a problem", session.Failed || session.PauseReason.Length > 0 ? Theme.Amber : null, ImGui.GetFrameHeight())) OpenReport();
         ImGui.SameLine();
@@ -1250,6 +1263,8 @@ public sealed class MainWindow : AppWindow
             form.Select("Food", Math.Max(0, meals.FindIndex(m => m.Id == cfg.Food)), v => cfg.Food = meals[v].Id, meals.Select(m => m.Name).ToList(), "Lists the meals in your bags.");
             if (cfg.Food != 0) form.Number("Eat when fewer minutes than this are left", cfg.FoodMinutes, v => cfg.FoodMinutes = v, 1, 60, sub: true);
             form.Custom("potions medicine squadron manuals spiritbond", BoostList);
+            if (cfg.Food != 0 || cfg.Boosts.Count > 0)
+                form.Number("Warn me when this many are left", cfg.SuppliesLow, v => cfg.SuppliesLow = v, 0, 99, "For the food and potions above, at the top of the window and in the small one. 0 warns only when you're out.");
         });
         form.Section("Retainers", FontAwesomeIcon.Bell, () =>
         {

@@ -48,7 +48,10 @@ internal static class Upkeep
     {
         await Wait.Must(() => GameUi.Ready && !GameUi.InCombat, 60_000, "Your character is busy", ct);
         if (cfg.Food != 0 && MinutesFed() < cfg.FoodMinutes) await Eat(cfg.Food, status, ct);
-        foreach (var b in Boosts().Where(b => cfg.Boosts.Contains(b.Id) && Minutes(BoostStatus(b.Id)) < 5).ToList())
+        var have = Boosts();
+        foreach (var gone in cfg.Boosts.Where(id => !have.Exists(b => b.Id == id) && Minutes(BoostStatus(id)) < 5))
+            RunLog.Add($"You're out of {MealName(gone)}, carrying on without it", LogKind.Warning);
+        foreach (var b in have.Where(b => cfg.Boosts.Contains(b.Id) && Minutes(BoostStatus(b.Id)) < 5).ToList())
         {
             if (Minutes(BoostStatus(b.Id)) >= 5) continue;               // only one medicine works at a time
             status($"Using {b.Name}");
@@ -56,6 +59,29 @@ internal static class Upkeep
             await Wait.For(() => GameUi.Ready, 5000, ct);
         }
     }
+
+    private static List<(string Name, int Count)> low = [];
+    private static long nextLow;
+
+    /// <summary>The food and potions AetherDuty is set to use that are gone or nearly, fewest first. Looked up once a second.</summary>
+    public static List<(string Name, int Count)> Low(Configuration cfg)
+    {
+        if (Environment.TickCount64 < nextLow) return low;
+        nextLow = Environment.TickCount64 + 1000;
+        if (!Services.PlayerState.IsLoaded) return low = [];
+        // The bags can't be read while an area loads, which would look like everything is gone.
+        if (Services.ObjectTable.LocalPlayer == null || GameUi.Loading) return low;
+        var have = Boosts().Where(b => cfg.Boosts.Contains(b.Id)).ToDictionary(b => b.Id, b => b.Count);
+        var used = cfg.Boosts.Select(id => (Name: MealName(id), Count: have.GetValueOrDefault(id)));
+        if (cfg.Food != 0) used = used.Append((MealName(cfg.Food), Meals().FirstOrDefault(m => m.Id == cfg.Food).Count));
+        return low = used.Where(s => s.Count <= cfg.SuppliesLow).OrderBy(s => s.Count).ThenBy(s => s.Name).ToList();
+    }
+
+    /// <summary>In a few words: "Out of Durability Draught", "Durability Draught: 2 left" or "3 supplies low".</summary>
+    public static string LowText(List<(string Name, int Count)> low) =>
+        low.Count == 0 ? "" : low.Count == 1 ? LowText(low[0]) : low.All(s => s.Count == 0) ? $"Out of {low.Count} supplies" : $"{low.Count} supplies low";
+
+    public static string LowText((string Name, int Count) s) => s.Count == 0 ? $"Out of {s.Name}" : $"{s.Name}: {s.Count} left";
 
     /// <summary>Up to three tries, since the game can refuse for a moment, as right after changing gear. Never a second one once one is used up.</summary>
     private static async Task Boost(uint id, string name, CancellationToken ct)
@@ -397,7 +423,7 @@ internal static class Upkeep
     public static bool IsBoost(uint id) => Manuals.ContainsKey(id) ||
         Services.Data.GetExcelSheet<Item>().GetRowOrDefault(id)?.ItemAction.ValueNullable is { } a && a.Action.RowId == MedicineAction && a.Data[0] == Medicated && a.Data[2] >= 3600;
 
-    public static List<(uint Id, string Name, int Count)> Boosts() => Inventory.InBags().Where(b => IsBoost(b.ItemId))
+    public static List<(uint Id, string Name, int Count)> Boosts() => Inventory.InBags().Where(b => b.Quantity > 0 && IsBoost(b.ItemId))
         .GroupBy(b => b.ItemId + (IsHq(b) ? HighQuality : 0)).Select(g => (g.Key, MealName(g.Key), g.Sum(b => b.Quantity))).OrderBy(m => m.Item2).ToList();
 
     private static float Minutes(uint effect)

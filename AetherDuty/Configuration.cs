@@ -194,6 +194,8 @@ public sealed class Configuration : IPluginConfiguration
     public int FoodMinutes { get; set; } = 15;
     /// <summary>Potions and squadron manuals to keep up, numbered like Food.</summary>
     public HashSet<uint> Boosts { get; set; } = new();
+    /// <summary>Say so when this many or fewer of the food or a potion to keep up are left. 0: only when they're gone.</summary>
+    public int SuppliesLow { get; set; } = 3;
     public int WaitBetween { get; set; }
     /// <summary>The order between runs. Empty = the usual one. Read them through Cleanup.Order.</summary>
     public List<AfterRun> AfterOrder { get; set; } = new();

@@ -1,9 +1,11 @@
-# AetherDuty
+# AetherDuty: automatic dungeon runs, leveling and loot farming for FFXIV
 
-A Dalamud plugin for Final Fantasy XIV that runs duties on a loop. It shows each dungeon's loot table, keeps the items you
-pick safe from desynthesis, Grand Company turn-ins and discarding, and stops once you have as many as you want.
+A Dalamud plugin for Final Fantasy XIV (FFXIV) that runs duties on a loop, with Duty Support, Trusts, squadrons or unsynced.
+It levels your jobs and Trust members, shows each dungeon's loot table, keeps the items you pick safe from desynthesis, Grand
+Company turn-ins and discarding, and stops once you have as many as you want.
 
-**[Join the Discord](https://discord.gg/UsTnrZvrsK)** for help, update news, bug reports and ideas.
+**[Install it](#install)** with one link, or **[join the Discord](https://discord.gg/UsTnrZvrsK)** for help, update news, bug
+reports and ideas.
 
 ![AetherDuty running Holminster Switch with a Trust party, six of ten runs done](images/run.png)
 
@@ -92,7 +94,8 @@ character's name and Windows user name left out:
 4. Type `/xlplugins`, search for **AetherDuty** and click **Install**.
 5. Open it with `/aetherduty` or `/aed`, pick a duty and press Start.
 
-That one link also lists AetherTweaks and AetherMarket, so you only need it once. If you added AetherDuty's own link
+That one link also lists [AetherTweaks](https://github.com/Seruthei/AetherTweaks) (quality-of-life tweaks) and
+[AetherMarket](https://github.com/Seruthei/AetherMarket) (sells through your retainers), so you only need it once. If you added AetherDuty's own link
 before, you can remove it so nothing shows up twice.
 
 ## What it does
@@ -125,7 +128,7 @@ before, you can remove it so nothing shows up twice.
   roll. If you use LazyLoot, turn off its automatic rolling first.
 - **Between runs:** best gear, repairs, materia, food, potions, desynthesis, Expert Delivery, and your own chat commands. It can
   also open gear coffers, learn new cards, minions and music, sell spare cards, and discard items you put on a list. You can
-  change the order.
+  change the order. When the food or a potion you use is running out, it says so at the top of the window.
 - **Gear you took off:** after putting on your best gear, it can go to your bags (so it can be stored, desynthesized or turned in)
   or to the armoury chest. Repairs can also cover the gear in your bags and armoury chest, not only what you're wearing.
 - **Keeping gear by colour:** tick green, blue or purple, in any mix, and that gear is never desynthesized or turned in.

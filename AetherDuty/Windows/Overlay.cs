@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Numerics;
 using AetherDuty.Game;
 using Dalamud.Bindings.ImGui;
@@ -51,6 +52,12 @@ public sealed class Overlay : Window
         Widgets.Colored(shown, color);
         if (shown != text) Widgets.Tip(text);
         Widgets.ProgressBar(session.RouteProgress, width, Theme.Px(5), session.Paused ? Theme.Amber : null);
+
+        if (Cleanup.Upkeep.Low(cfg) is { Count: > 0 } low)
+        {
+            Widgets.Colored(Widgets.Fit(Cleanup.Upkeep.LowText(low), width), Theme.Amber);
+            Widgets.Tip(string.Join("\n", low.Select(Cleanup.Upkeep.LowText)));
+        }
 
         Buttons(session, small: true);
         ImGui.SameLine();

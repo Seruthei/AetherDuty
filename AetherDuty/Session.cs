@@ -203,6 +203,8 @@ public sealed class Session : IDisposable
             a.Add(new Problem($"{free} bag slots are free, and nothing clears your bags between runs. The runs stop below {cfg.MinFreeSlots}", between));
         if (cfg.Repair == RepairMode.Off && Upkeep.LowestCondition() is var worn && worn < 40)
             a.Add(new Problem($"Your most worn gear is at {worn}%, and repairs are off", between));
+        foreach (var s in Upkeep.Low(cfg))
+            a.Add(new Problem(Upkeep.LowText(s) + (s.Count == 0 ? ", so the runs go on without it" : ""), between));
         if (cfg.Mode == PlayMode.OneDuty && cfg.Entry == EntryMode.DutyFinder && cfg.Roll == RollMode.Off)
             a.Add(new Problem("Loot rolls are left to you, so loot can time out while you're away", new Fix("Roll greed", c => c.Roll = RollMode.Greed)));
         return a;
